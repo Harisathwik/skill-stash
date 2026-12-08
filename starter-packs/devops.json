@@ -1,0 +1,51 @@
+{
+  "pack": "devops",
+  "description": "DevOps, cloud deployment, and infrastructure skills",
+  "skills": [
+    {
+      "name": "azure-deploy",
+      "source_id": "microsoft/azure-skills",
+      "description": "Azure deployment automation and infrastructure patterns",
+      "tags": "azure,deploy,cloud,infrastructure,automation",
+      "triggers": "Azure deploy, Azure infrastructure, cloud deployment, Azure automation, Azure resources, ARM templates, Bicep",
+      "install_cmd": "npx skills add microsoft/azure-skills@azure-deploy -g -y",
+      "source_url": "https://github.com/microsoft/azure-skills"
+    },
+    {
+      "name": "azure-diagnostics",
+      "source_id": "microsoft/azure-skills",
+      "description": "Azure infrastructure diagnostics and troubleshooting",
+      "tags": "azure,diagnostics,monitoring,troubleshooting,cloud",
+      "triggers": "Azure diagnostics, Azure monitoring, cloud troubleshooting, Azure logs, Azure alerts, infrastructure debugging",
+      "install_cmd": "npx skills add microsoft/azure-skills@azure-diagnostics -g -y",
+      "source_url": "https://github.com/microsoft/azure-skills"
+    },
+    {
+      "name": "azure-compute",
+      "source_id": "microsoft/azure-skills",
+      "description": "Azure compute resource management and optimization",
+      "tags": "azure,compute,VMs,containers,serverless",
+      "triggers": "Azure compute, Azure VMs, Azure containers, serverless Azure, Azure Functions, AKS, Azure Kubernetes",
+      "install_cmd": "npx skills add microsoft/azure-skills@azure-compute -g -y",
+      "source_url": "https://github.com/microsoft/azure-skills"
+    },
+    {
+      "name": "cloudflare-development",
+      "source_id": "mindrally/skills",
+      "description": "Cloudflare Workers development patterns and edge computing",
+      "tags": "cloudflare,workers,edge,serverless,development",
+      "triggers": "Cloudflare Workers, edge computing, Cloudflare development, wrangler, edge functions, Cloudflare KV, D1",
+      "install_cmd": "npx skills add mindrally/skills@cloudflare-development -g -y",
+      "source_url": "https://github.com/mindrally/skills"
+    },
+    {
+      "name": "sentry-cloudflare-sdk",
+      "source_id": "getsentry/sentry-for-ai",
+      "description": "Error monitoring and observability for Cloudflare applications",
+      "tags": "sentry,monitoring,errors,observability,cloudflare",
+      "triggers": "error monitoring, Sentry, error tracking, observability, crash reporting, error alerts, application monitoring",
+      "install_cmd": "npx skills add getsentry/sentry-for-ai@sentry-cloudflare-sdk -g -y",
+      "source_url": "https://github.com/getsentry/sentry-for-ai"
+    }
+  ]
+}

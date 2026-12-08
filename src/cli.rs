@@ -1,0 +1,761 @@
+use crate::db::Database;
+
+pub fn truncate_str(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+pub fn write_skill_to_disk(name: &str, content: &str) -> anyhow::Result<std::path::PathBuf> {
+    // Sanitize: only allow alphanumeric, dash, underscore (no path traversal)
+    let sanitized: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if sanitized.is_empty() {
+        anyhow::bail!("Invalid skill name for disk install: '{name}'");
+    }
+    let base =
+        directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("cannot determine home dir"))?;
+    let skill_dir = base
+        .home_dir()
+        .join(".claude")
+        .join("skills")
+        .join(&sanitized);
+    std::fs::create_dir_all(&skill_dir)?;
+    let skill_path = skill_dir.join("SKILL.md");
+    std::fs::write(&skill_path, content)?;
+    Ok(skill_path)
+}
+
+pub async fn search(query: &str, limit: usize) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let query_emb = crate::embed::embed_text(query).await.ok();
+    let results = db
+        .hybrid_search(query, query_emb.as_deref(), limit)
+        .map_err(|e| anyhow::anyhow!(e))?;
+
+    if results.is_empty() {
+        eprintln!("No skills match '{query}'.");
+        return Ok(());
+    }
+
+    for s in &results {
+        let content_flag = if s.content.is_some() { "+" } else { "-" };
+        println!("[{content_flag}] {:<40} {}", s.full_name, s.description);
+        if let Some(tags) = &s.tags {
+            println!("    tags: {tags}");
+        }
+        if let Some(url) = &s.source_url {
+            println!("    source: {url}");
+        }
+    }
+
+    let result_names: Vec<&str> = results.iter().map(|s| s.full_name.as_str()).collect();
+    let also_try = db.related_by_tags(&result_names, 3).unwrap_or_default();
+    if !also_try.is_empty() {
+        println!("\nAlso try:");
+        for (s, shared) in &also_try {
+            println!("  {} (shared: {shared})", s.full_name);
+        }
+    }
+    Ok(())
+}
+
+pub async fn list() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
+
+    if skills.is_empty() {
+        eprintln!("No skills in collection. Use 'skill-stash add <url>' to add one.");
+        return Ok(());
+    }
+
+    println!("{:<40} {:<6} DESCRIPTION", "NAME", "SCORE");
+    for s in &skills {
+        println!(
+            "{:<40} {:<6} {}",
+            s.full_name, s.quality_score, s.description
+        );
+    }
+    Ok(())
+}
+
+pub async fn add(source: &str, install: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+
+    // Local SKILL.md file
+    let path = std::path::Path::new(source);
+    if path.exists() && path.is_file() {
+        let meta = std::fs::metadata(path)?;
+        if meta.len() > 512 * 1024 {
+            anyhow::bail!("File too large ({} bytes, max 512 KB)", meta.len());
+        }
+        let content = std::fs::read_to_string(path)?;
+        let fm = crate::fetch::parse_frontmatter(&content);
+        let name = fm
+            .name
+            .unwrap_or_else(|| crate::fetch::name_from_source(source));
+        let full_name = format!("{name}@local");
+        let desc = fm
+            .description
+            .unwrap_or_else(|| format!("Added from: {source}"));
+        let tags = crate::fetch::auto_tag(&name, &desc);
+        let triggers = fm
+            .triggers
+            .or_else(|| crate::fetch::auto_extract_triggers(&desc));
+        let name_clone = name.clone();
+        let content_clone = content.clone();
+        db.add_skill(&crate::db::SkillRow {
+            full_name: full_name.clone(),
+            name,
+            source_id: "local".into(),
+            description: desc,
+            tags,
+            triggers,
+            source_url: Some(source.to_string()),
+            content: Some(content),
+            quality_score: 0,
+            component_type: "skill".into(),
+            category: None,
+            topics: None,
+        })
+        .map_err(|e| anyhow::anyhow!(e))?;
+        if install {
+            if let Ok(p) = write_skill_to_disk(&name_clone, &content_clone) {
+                let _ = db.mark_installed(&full_name, &p.to_string_lossy());
+                println!("Installed {full_name} to {}", p.display());
+            }
+        } else {
+            println!("Added {full_name} from file");
+        }
+        return Ok(());
+    }
+
+    let is_remote = source.starts_with("https://") || source.contains('/');
+    if is_remote {
+        match crate::fetch::fetch_skill(source).await {
+            Ok(fetched) => {
+                let skill_name = fetched.name.clone();
+                let skill_content = fetched.content.clone();
+                let full_name = format!("{}@github", fetched.name);
+                let tags = crate::fetch::auto_tag(&fetched.name, &fetched.description);
+                db.add_skill(&crate::db::SkillRow {
+                    full_name: full_name.clone(),
+                    name: fetched.name,
+                    source_id: "github".into(),
+                    description: fetched.description,
+                    tags,
+                    triggers: fetched.triggers,
+                    source_url: Some(fetched.source_url),
+                    content: Some(fetched.content),
+                    quality_score: 0,
+                    component_type: "skill".into(),
+                    category: None,
+                    topics: None,
+                })
+                .map_err(|e| anyhow::anyhow!(e))?;
+                if install {
+                    if let Ok(p) = write_skill_to_disk(&skill_name, &skill_content) {
+                        let _ = db.mark_installed(&full_name, &p.to_string_lossy());
+                        println!("Installed {full_name} to {}", p.display());
+                    } else {
+                        println!("Added {full_name} (disk write failed, DB only)");
+                    }
+                } else {
+                    println!("Added {full_name}");
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Fetch failed ({e}), falling back to local add");
+            }
+        }
+    }
+
+    let name = source.split('/').next_back().unwrap_or(source);
+    let full_name = if source.contains('@') {
+        source.to_string()
+    } else {
+        format!("{name}@local")
+    };
+
+    let desc = format!("Added from: {source}");
+    let tags = crate::fetch::auto_tag(name, &desc);
+    db.add_skill(&crate::db::SkillRow {
+        full_name: full_name.clone(),
+        name: name.to_string(),
+        source_id: "local".into(),
+        description: desc,
+        tags,
+        triggers: None,
+        source_url: Some(source.to_string()),
+        content: None,
+        quality_score: 0,
+        component_type: "skill".into(),
+        category: None,
+        topics: None,
+    })
+    .map_err(|e| anyhow::anyhow!(e))?;
+
+    println!("Added {full_name}");
+    Ok(())
+}
+
+pub async fn stats() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let s = db.stats().map_err(|e| anyhow::anyhow!(e))?;
+    println!("skill-stash v{}", env!("CARGO_PKG_VERSION"));
+    let emb = db.embedding_count().unwrap_or(0);
+    println!(
+        "Skills:     {} total, {} with content, {} with embeddings",
+        s.total, s.with_content, emb
+    );
+    if s.total > 0 {
+        println!(
+            "Quality:    avg {:.0}, min {}, max {}",
+            s.avg_quality, s.min_quality, s.max_quality
+        );
+        if !s.top3.is_empty() {
+            let top: Vec<String> = s.top3.iter().map(|(n, q)| format!("{n} ({q})")).collect();
+            println!("Top 3:      {}", top.join(", "));
+        }
+    }
+    if !s.sources.is_empty() {
+        let srcs: Vec<String> = s
+            .sources
+            .iter()
+            .map(|(id, c)| format!("{id} ({c})"))
+            .collect();
+        println!("Sources:    {}", srcs.join(", "));
+    }
+    let size_mb = s.db_bytes as f64 / (1024.0 * 1024.0);
+    println!("DB size:    {size_mb:.1} MB");
+    println!("DB path:    ~/.skill-stash/skills.db");
+    Ok(())
+}
+
+pub async fn export(discovery: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let json = if discovery {
+        db.export_discovery().map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        db.export_all().map_err(|e| anyhow::anyhow!(e))?
+    };
+    println!("{json}");
+    Ok(())
+}
+
+pub async fn import(file: &str) -> anyhow::Result<()> {
+    let meta = std::fs::metadata(file)?;
+    if meta.len() > 10 * 1024 * 1024 {
+        anyhow::bail!("Import file too large ({} bytes, max 10 MB)", meta.len());
+    }
+    let json = std::fs::read_to_string(file)?;
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let count = db.import_json(&json).map_err(|e| anyhow::anyhow!(e))?;
+    println!("Imported {count} skills");
+    Ok(())
+}
+
+pub async fn health() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let h = db.health_check().map_err(|e| anyhow::anyhow!(e))?;
+    let size_mb = h.db_size_bytes as f64 / (1024.0 * 1024.0);
+    println!("skill-stash health check");
+    println!("  Database:     OK ({size_mb:.1} MB)");
+    println!("  Schema:       OK ({} tables)", h.table_count);
+    println!("  FTS index:    {}", if h.fts_ok { "OK" } else { "BROKEN" });
+    println!(
+        "  Skills:       {} total, {} issues",
+        h.skill_count,
+        h.issues.len()
+    );
+    for issue in &h.issues {
+        println!("    - {issue}");
+    }
+    let broken = db.get_broken_skills().map_err(|e| anyhow::anyhow!(e))?;
+    if !broken.is_empty() {
+        println!("  Broken URLs:  {} skills have fetch errors", broken.len());
+        for (name, err) in &broken {
+            println!("    - {name}: {err}");
+        }
+    }
+    let status = if h.fts_ok && h.issues.is_empty() && broken.is_empty() {
+        "HEALTHY"
+    } else {
+        "ISSUES FOUND"
+    };
+    println!("  Status:       {status}");
+    Ok(())
+}
+
+pub async fn usage() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let u = db.usage_report().map_err(|e| anyhow::anyhow!(e))?;
+    println!("skill-stash usage report");
+    println!("  Total loads:  {}", u.total_loads);
+    println!("  Never used:   {} skills with content", u.never_used);
+    if !u.most_used.is_empty() {
+        println!("\n  Most used:");
+        for (name, count) in &u.most_used {
+            println!("    {count:>4}x  {name}");
+        }
+    }
+    if !u.recent_ops.is_empty() {
+        println!("\n  Recent activity:");
+        for (op, skill, time) in &u.recent_ops {
+            println!("    {time}  {op:<8} {skill}");
+        }
+    }
+    if u.total_loads == 0 && u.recent_ops.is_empty() {
+        println!("\n  No usage recorded yet. Use skills via MCP to start tracking.");
+    }
+    Ok(())
+}
+
+pub async fn setup() -> anyhow::Result<()> {
+    println!("skill-stash setup v{}", env!("CARGO_PKG_VERSION"));
+    println!();
+
+    // 1. Find our own exe path
+    let exe = std::env::current_exe()?;
+    let exe_str = exe.to_string_lossy().replace('\\', "/");
+    println!("[1/4] Binary: {exe_str}");
+
+    // 2. Register MCP server in Claude Code
+    let home =
+        directories::BaseDirs::new().ok_or_else(|| anyhow::anyhow!("cannot determine home dir"))?;
+    let claude_json = home.home_dir().join(".claude.json");
+
+    if claude_json.exists() {
+        let raw = std::fs::read_to_string(&claude_json)?;
+        let mut config: serde_json::Value = serde_json::from_str(&raw)?;
+
+        let servers = config.as_object_mut().and_then(|o| {
+            o.entry("mcpServers")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+        });
+
+        if let Some(servers) = servers {
+            if servers.contains_key("skill-stash") {
+                println!("[2/4] MCP server already registered in Claude Code");
+            } else {
+                // Backup before modifying
+                let backup = claude_json.with_extension("json.bak");
+                std::fs::copy(&claude_json, &backup)?;
+                servers.insert(
+                    "skill-stash".into(),
+                    serde_json::json!({
+                        "type": "stdio",
+                        "command": exe_str,
+                        "args": ["serve"],
+                        "env": {}
+                    }),
+                );
+                std::fs::write(&claude_json, serde_json::to_string_pretty(&config)?)?;
+                println!("[2/4] Registered MCP server in Claude Code (backup: .claude.json.bak)");
+            }
+        }
+    } else {
+        println!("[2/4] No .claude.json found — register manually:");
+        println!("       claude mcp add skill-stash -- \"{exe_str}\" serve");
+    }
+
+    // 3. Initialize DB + load starter packs
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let s = db.stats().map_err(|e| anyhow::anyhow!(e))?;
+    if s.total == 0 {
+        println!("[3/4] Loading starter packs (30 curated skills)...");
+        match crate::packs::load_pack(&db, "all") {
+            Ok(count) => println!("       Loaded {count} skills"),
+            Err(e) => println!("       Warning: {e}"),
+        }
+    } else {
+        println!("[3/4] Database already has {} skills", s.total);
+    }
+
+    // 4. Health check
+    let h = db.health_check().map_err(|e| anyhow::anyhow!(e))?;
+    if h.fts_ok && h.issues.is_empty() {
+        println!("[4/4] Health: OK");
+    } else {
+        println!("[4/4] Health: issues found");
+        for issue in &h.issues {
+            println!("       - {issue}");
+        }
+    }
+
+    println!();
+    println!("Done! Restart Claude Code to activate.");
+    println!("Then try: ask Claude to \"search skill-stash for debugging\"");
+    Ok(())
+}
+
+pub async fn bug_report() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let s = db.stats().map_err(|e| anyhow::anyhow!(e))?;
+    let h = db.health_check().map_err(|e| anyhow::anyhow!(e))?;
+    println!("skill-stash bug report");
+    println!("Version:  {}", env!("CARGO_PKG_VERSION"));
+    println!("OS:       {}", std::env::consts::OS);
+    println!("Arch:     {}", std::env::consts::ARCH);
+    println!(
+        "Skills:   {} total, {} with content",
+        s.total, s.with_content
+    );
+    println!("Quality:  avg {:.0}", s.avg_quality);
+    println!("DB size:  {:.1} MB", s.db_bytes as f64 / 1024.0 / 1024.0);
+    println!(
+        "Health:   {}",
+        if h.fts_ok && h.issues.is_empty() {
+            "OK"
+        } else {
+            "ISSUES"
+        }
+    );
+    for issue in &h.issues {
+        println!("  - {issue}");
+    }
+    println!("\nPaste this into your bug report at:");
+    println!("https://github.com/Harisathwik/skill-stash/issues/new?template=bug_report.yml");
+    Ok(())
+}
+
+pub async fn update(name: Option<&str>, dry_run: bool, retry_failed: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+
+    let targets: Vec<_> = if retry_failed {
+        db.get_failed_skills().map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        let skills = db
+            .get_skills_with_source_url()
+            .map_err(|e| anyhow::anyhow!(e))?;
+        if let Some(n) = name {
+            skills.into_iter().filter(|(fn_, _, _)| fn_ == n).collect()
+        } else {
+            skills
+        }
+    };
+
+    if targets.is_empty() {
+        if retry_failed {
+            println!("No failed skills to retry.");
+        } else {
+            println!("No skills with source URLs to update.");
+        }
+        return Ok(());
+    }
+
+    let verb = if dry_run { "available" } else { "updated" };
+    let mut updated = 0;
+    let mut unchanged = 0;
+    let mut failed = 0;
+
+    for (full_name, source_url, old_hash) in &targets {
+        let content = if source_url.starts_with("http") {
+            match crate::fetch::fetch_skill(source_url).await {
+                Ok(fetched) => {
+                    let _ = db.clear_fetch_error(full_name);
+                    Some(fetched.content)
+                }
+                Err(e) => {
+                    let err_msg = format!("{e}");
+                    let _ = db.mark_fetch_error(full_name, &err_msg);
+                    eprintln!("  failed: {full_name} ({err_msg})");
+                    failed += 1;
+                    continue;
+                }
+            }
+        } else {
+            match std::fs::read_to_string(source_url) {
+                Ok(c) => {
+                    let _ = db.clear_fetch_error(full_name);
+                    Some(c)
+                }
+                Err(e) => {
+                    let err_msg = format!("{e}");
+                    let _ = db.mark_fetch_error(full_name, &err_msg);
+                    eprintln!("  failed: {full_name} ({err_msg})");
+                    failed += 1;
+                    continue;
+                }
+            }
+        };
+
+        if let Some(content) = content {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(content.as_bytes());
+            let new_hash = format!("{:x}", hasher.finalize());
+
+            if old_hash.as_deref() == Some(new_hash.as_str()) {
+                unchanged += 1;
+            } else if dry_run {
+                println!("  {verb}: {full_name}");
+                updated += 1;
+            } else {
+                db.update_skill_content(full_name, &content, &new_hash)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                println!("  {verb}: {full_name}");
+                updated += 1;
+            }
+        }
+    }
+
+    if dry_run {
+        println!(
+            "\n{} skills have updates available, {} unchanged, {} failed ({} checked)",
+            updated,
+            unchanged,
+            failed,
+            targets.len()
+        );
+        if updated > 0 {
+            println!("Run `skill-stash update` to apply.");
+        }
+    } else {
+        println!(
+            "Update complete: {} updated, {} unchanged, {} failed ({} total)",
+            updated,
+            unchanged,
+            failed,
+            targets.len()
+        );
+    }
+    Ok(())
+}
+
+pub async fn reindex() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
+    let total = skills.len();
+    let mut indexed = 0;
+    let mut skipped = 0;
+    for (i, s) in skills.iter().enumerate() {
+        if db.has_embedding(&s.full_name) {
+            skipped += 1;
+            continue;
+        }
+        let text = crate::embed::skill_embed_text(
+            &s.name,
+            &s.description,
+            s.tags.as_deref(),
+            s.triggers.as_deref(),
+        );
+        let emb = crate::embed::embed_text_with_fallback(&text).await;
+        let bytes = crate::embed::embedding_to_bytes(&emb);
+        db.store_embedding(&s.full_name, &bytes)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        indexed += 1;
+        if (i + 1) % 50 == 0 || i + 1 == total {
+            eprint!("\r  Indexed {}/{total}...", i + 1);
+        }
+    }
+    eprintln!();
+    println!("Reindex complete: {indexed} new, {skipped} already indexed, {total} total");
+    Ok(())
+}
+
+pub async fn prune(dry_run: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let names = db.prune_unused(dry_run).map_err(|e| anyhow::anyhow!(e))?;
+    if names.is_empty() {
+        println!("Nothing to prune.");
+        return Ok(());
+    }
+    let verb = if dry_run { "Would prune" } else { "Pruned" };
+    println!("{verb} {} skills:", names.len());
+    for n in &names {
+        println!("  - {n}");
+    }
+    Ok(())
+}
+
+pub async fn load_pack(pack: &str) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    match crate::packs::load_pack(&db, pack) {
+        Ok(count) => println!("Loaded {count} skills from pack '{pack}'"),
+        Err(e) => eprintln!("{e}"),
+    }
+    Ok(())
+}
+
+pub async fn remove(name: &str) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    match db.remove_skill(name).map_err(|e| anyhow::anyhow!(e))? {
+        true => println!("Removed {name}"),
+        false => eprintln!("Skill '{name}' not found"),
+    }
+    Ok(())
+}
+
+pub async fn recommend(path: &str) -> anyhow::Result<()> {
+    let tags = crate::recommend::detect_project_tags(path);
+    if tags.is_empty() {
+        println!("No recognizable tech stack detected in '{path}'.");
+        return Ok(());
+    }
+    println!("Detected: {}", tags.join(", "));
+    println!();
+
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let tag_refs: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+    let results = db
+        .search_by_tags(&tag_refs, 10)
+        .map_err(|e| anyhow::anyhow!(e))?;
+
+    if results.is_empty() {
+        println!("No matching skills found for this stack.");
+        return Ok(());
+    }
+
+    println!("Recommended skills:");
+    for s in &results {
+        let flag = if s.content.is_some() { "+" } else { "-" };
+        println!(
+            "  [{flag}] {:<40} {}",
+            s.full_name,
+            truncate_str(&s.description, 60)
+        );
+    }
+    Ok(())
+}
+
+pub async fn session() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let active = db.profile_get_active().unwrap_or_else(|_| "default".into());
+    let skills = db
+        .profile_get_skills(&active)
+        .map_err(|e| anyhow::anyhow!(e))?;
+
+    if skills.is_empty() {
+        println!("No skills in profile '{active}'.");
+        println!("Add skills: skill-stash profile add {active} <skill-name>");
+        return Ok(());
+    }
+
+    println!("Session profile: {active} ({} skills)", skills.len());
+    println!();
+    for s in &skills {
+        let flag = if s.content.is_some() { "+" } else { "-" };
+        let desc = truncate_str(&s.description, 80);
+        println!("[{flag}] {}", s.full_name);
+        println!("    {desc}");
+    }
+    println!();
+    println!("Use `skill-stash profile use <name>` to switch profiles.");
+    Ok(())
+}
+
+pub async fn profile(action: crate::ProfileAction) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    match action {
+        crate::ProfileAction::List => {
+            let profiles = db.profile_list_all().map_err(|e| anyhow::anyhow!(e))?;
+            let active = db.profile_get_active().unwrap_or_else(|_| "default".into());
+            if profiles.is_empty() {
+                println!("No profiles. Create one: skill-stash profile add <profile> <skill>");
+                return Ok(());
+            }
+            for (name, count) in &profiles {
+                let marker = if name == &active { " *" } else { "" };
+                println!("{name}{marker}  ({count} skills)");
+            }
+        }
+        crate::ProfileAction::Show { name } => {
+            let skills = db
+                .profile_get_skills(&name)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            if skills.is_empty() {
+                println!("Profile '{name}' has no skills.");
+                return Ok(());
+            }
+            println!("Profile: {name} ({} skills)", skills.len());
+            for s in &skills {
+                let content_flag = if s.content.is_some() { "+" } else { "-" };
+                println!("  [{content_flag}] {:<40} {}", s.full_name, s.description);
+            }
+        }
+        crate::ProfileAction::Add { profile, skill } => {
+            db.profile_create(&profile)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            if db
+                .get_skill(&skill)
+                .map_err(|e| anyhow::anyhow!(e))?
+                .is_none()
+            {
+                eprintln!("Skill '{skill}' not found in collection. Add it first.");
+                return Ok(());
+            }
+            db.profile_add_skill(&profile, &skill)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Added {skill} to profile '{profile}'");
+        }
+        crate::ProfileAction::Remove { profile, skill } => {
+            match db
+                .profile_remove_skill(&profile, &skill)
+                .map_err(|e| anyhow::anyhow!(e))?
+            {
+                true => println!("Removed {skill} from profile '{profile}'"),
+                false => eprintln!("Skill '{skill}' not in profile '{profile}'"),
+            }
+        }
+        crate::ProfileAction::Use { name } => {
+            db.profile_set_active(&name)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            println!("Active profile: {name}");
+        }
+        crate::ProfileAction::Active => {
+            let active = db.profile_get_active().unwrap_or_else(|_| "default".into());
+            println!("{active}");
+        }
+    }
+    Ok(())
+}
+
+pub async fn activate(name: &str, dir: Option<&str>) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let skill = db.get_skill(name).map_err(|e| anyhow::anyhow!(e))?;
+    let Some(skill) = skill else {
+        anyhow::bail!("Skill '{name}' not found. Try search first.");
+    };
+    let target = dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    let actions =
+        crate::merge::activate_skill(name, skill.content.as_deref().unwrap_or(""), &target)
+            .map_err(|e| anyhow::anyhow!(e))?;
+    for a in &actions {
+        println!("  {a}");
+    }
+    println!("Activated {name} in {}", target.display());
+    Ok(())
+}
+
+pub async fn deactivate(name: &str, dir: Option<&str>) -> anyhow::Result<()> {
+    let target = dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    crate::merge::deactivate_skill(name, &target).map_err(|e| anyhow::anyhow!(e))?;
+    println!("Deactivated {name}");
+    Ok(())
+}
+
+pub async fn activated(dir: Option<&str>) -> anyhow::Result<()> {
+    let target = dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+    let names = crate::merge::list_activated(&target).map_err(|e| anyhow::anyhow!(e))?;
+    if names.is_empty() {
+        println!("No activated skills in {}", target.display());
+    } else {
+        println!("Activated skills:");
+        for n in &names {
+            println!("  - {n}");
+        }
+    }
+    Ok(())
+}

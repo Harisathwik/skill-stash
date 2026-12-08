@@ -1,0 +1,22 @@
+name: Skill Request
+description: Request a new skill or starter pack
+labels: ["skill-request"]
+body:
+  - type: input
+    id: skill_name
+    attributes:
+      label: Skill name
+      placeholder: e.g. "terraform-patterns"
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: When would you use this skill?
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Source (if known)
+      placeholder: GitHub URL, npm package, or "needs creation"

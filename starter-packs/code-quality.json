@@ -1,0 +1,65 @@
+{
+  "pack": "code-quality",
+  "description": "Code quality, testing, and architecture skills",
+  "skills": [
+    {
+      "name": "best-practices",
+      "source_id": "addyosmani/web-quality-skills",
+      "description": "Addy Osmani's web quality guidelines for production applications",
+      "tags": "quality,best-practices,web,performance,patterns",
+      "triggers": "best practices, code quality, web quality, production code, clean code, code standards, quality guidelines",
+      "install_cmd": "npx skills add addyosmani/web-quality-skills@best-practices -g -y",
+      "source_url": "https://github.com/nicholasgriffintn/web-quality-skills"
+    },
+    {
+      "name": "tdd",
+      "source_id": "mattpocock/skills",
+      "description": "Test-driven development workflow with red-green-refactor cycle",
+      "tags": "testing,tdd,test-driven,unit-tests,workflow",
+      "triggers": "TDD, test driven, write tests first, red green refactor, testing workflow, test before code, unit testing",
+      "install_cmd": "npx skills add mattpocock/skills@tdd -g -y",
+      "source_url": "https://github.com/mattpocock/skills"
+    },
+    {
+      "name": "find-bugs",
+      "source_id": "getsentry/skills",
+      "description": "Systematic bug detection patterns and debugging methodology",
+      "tags": "debugging,bugs,detection,systematic,patterns",
+      "triggers": "find bugs, bug detection, debugging, systematic debugging, error finding, code defects, bug hunting",
+      "install_cmd": "npx skills add getsentry/skills@find-bugs -g -y",
+      "source_url": "https://github.com/getsentry/skills"
+    },
+    {
+      "name": "improve-codebase-architecture",
+      "source_id": "mattpocock/skills",
+      "description": "Codebase architecture improvement and refactoring patterns",
+      "tags": "architecture,refactoring,improvement,patterns,design",
+      "triggers": "improve architecture, refactor codebase, code structure, architecture review, code organization, restructure",
+      "install_cmd": "npx skills add mattpocock/skills@improve-codebase-architecture -g -y",
+      "source_url": "https://github.com/mattpocock/skills"
+    },
+    {
+      "name": "claude-md-improver",
+      "source_id": "anthropics/claude-plugins-official",
+      "description": "Improve CLAUDE.md and AGENTS.md project configuration files",
+      "tags": "configuration,claude,agents,project-setup,optimization",
+      "triggers": "improve CLAUDE.md, optimize AGENTS.md, project config, agent configuration, better project setup",
+      "install_cmd": "npx skills add anthropics/claude-plugins-official@claude-md-improver -g -y",
+      "source_url": "https://github.com/anthropics/claude-plugins-official"
+    },
+    {
+      "name": "agent-evaluation",
+      "source_id": "builtin",
+      "description": "Systematic agent evaluation and testing patterns. Behavioral regression tests, capability assessments, reliability metrics, statistical test evaluation (run N times, analyze distributions), adversarial testing, and production monitoring. Use when testing or benchmarking AI agents.",
+      "tags": "testing,evaluation,agent,llm,benchmark,reliability",
+      "triggers": "agent testing, agent evaluation, benchmark agents, agent reliability, eval harness, test agent quality"
+    },
+    {
+      "name": "python-lint",
+      "source_id": "local",
+      "description": "Run Ruff linter/formatter + ty type checker on Python projects as a quality gate. Replaces flake8+black+isort+pylint+mypy.",
+      "tags": "python,lint,format,typecheck,ruff,ty,quality",
+      "triggers": "python lint, lint python, ruff check, type check python, python quality, format python, run ruff, run ty, python code quality"
+    }
+  ]
+}

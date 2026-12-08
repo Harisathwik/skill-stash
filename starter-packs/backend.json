@@ -1,0 +1,49 @@
+{
+  "pack": "backend",
+  "description": "Backend development, database, and API skills",
+  "skills": [
+    {
+      "name": "supabase-postgres-best-practices",
+      "source_id": "supabase/agent-skills",
+      "description": "Postgres schema design, queries, RLS policies, and migrations from Supabase",
+      "tags": "postgres,supabase,database,schema,RLS,migrations",
+      "triggers": "Postgres, PostgreSQL, database design, schema, RLS, row level security, migrations, SQL, Supabase, database best practices",
+      "install_cmd": "npx skills add supabase/agent-skills@supabase-postgres-best-practices -g -y",
+      "source_url": "https://github.com/supabase/agent-skills"
+    },
+    {
+      "name": "supabase",
+      "source_id": "supabase/agent-skills",
+      "description": "Full Supabase platform patterns — auth, storage, edge functions, realtime",
+      "tags": "supabase,auth,storage,edge-functions,realtime,BaaS",
+      "triggers": "Supabase, auth setup, storage bucket, edge functions, realtime subscriptions, Supabase project, backend as a service",
+      "install_cmd": "npx skills add supabase/agent-skills@supabase -g -y",
+      "source_url": "https://github.com/supabase/agent-skills"
+    },
+    {
+      "name": "backend-development",
+      "source_id": "mrgoonie/claudekit-skills",
+      "description": "Backend architecture patterns for scalable applications",
+      "tags": "backend,architecture,API,patterns,scalable",
+      "triggers": "backend architecture, API design, backend patterns, server architecture, microservices, monolith, backend setup",
+      "install_cmd": "npx skills add mrgoonie/claudekit-skills@backend-development -g -y",
+      "source_url": "https://github.com/mrgoonie/claudekit-skills"
+    },
+    {
+      "name": "postgres-patterns",
+      "source_id": "affaan-m/ecc",
+      "description": "Advanced PostgreSQL patterns — indexing, performance, complex queries",
+      "tags": "postgres,advanced,indexing,performance,queries",
+      "triggers": "Postgres performance, slow queries, indexing, EXPLAIN, query optimization, advanced SQL, Postgres tuning",
+      "install_cmd": "npx skills add affaan-m/ecc@postgres-patterns -g -y",
+      "source_url": "https://github.com/affaan-m/ecc"
+    },
+    {
+      "name": "mcp-builder",
+      "source_id": "builtin",
+      "description": "Guide for building MCP servers that expose tools to AI agents. Covers FastMCP (Python), rmcp (Rust), and MCP SDK (TypeScript). Tool design, input validation, error handling, stdio vs HTTP transport, testing, and publishing. Use when building MCP servers or integrating external APIs as agent tools.",
+      "tags": "mcp,server,ai,agent,api,integration",
+      "triggers": "building MCP server, creating MCP tools, MCP integration, agent tools, expose API as MCP"
+    }
+  ]
+}

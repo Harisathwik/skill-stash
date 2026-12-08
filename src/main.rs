@@ -1,0 +1,197 @@
+mod cli;
+mod db;
+mod embed;
+mod fetch;
+mod interactive;
+mod mcp;
+mod merge;
+mod packs;
+mod recommend;
+mod sanitize;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "skill-stash",
+    version,
+    about = "Personal skill library for AI agents"
+)]
+enum Cli {
+    /// One-time setup — register MCP server + load starter packs
+    Setup,
+    /// Start the MCP stdio server (spawned by agent)
+    Serve,
+    /// Search skills by keyword
+    Search {
+        /// Search query
+        query: String,
+        /// Maximum results
+        #[arg(short = 'n', long, default_value_t = 5)]
+        limit: usize,
+    },
+    /// List all skills in the collection
+    List,
+    /// Add a skill from URL or name
+    Add {
+        /// URL or skill name
+        source: String,
+        /// Also write SKILL.md to ~/.claude/skills/ for Skill tool access
+        #[arg(long)]
+        install: bool,
+    },
+    /// Remove a skill by name
+    Remove {
+        /// Full skill name (e.g. "react-patterns@vercel")
+        name: String,
+    },
+    /// Show collection statistics
+    Stats,
+    /// Export collection as JSON (pipe to file)
+    Export {
+        /// Export in Agent Skills Discovery v0.2.0 format
+        #[arg(long)]
+        discovery: bool,
+    },
+    /// Import skills from a JSON file
+    Import {
+        /// Path to JSON file
+        file: String,
+    },
+    /// Run health check on the database
+    Health,
+    /// Load a starter pack of curated skills
+    LoadPack {
+        /// Pack name (e.g. "security", "frontend") or "all"
+        pack: String,
+    },
+    /// Show usage patterns: most-loaded skills, recent activity
+    Usage,
+    /// Generate a bug report with system info
+    BugReport,
+    /// Check for updated skills from their source URLs
+    Update {
+        /// Specific skill to update (default: all with source URLs)
+        name: Option<String>,
+        /// Check for updates without applying
+        #[arg(long)]
+        dry_run: bool,
+        /// Retry previously failed fetches
+        #[arg(long)]
+        retry_failed: bool,
+    },
+    /// Generate embeddings for semantic search (requires Ollama)
+    Reindex,
+    /// Remove unused skills (no content, never loaded)
+    Prune {
+        /// Show what would be removed without removing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Manage profiles — group skills by use case (research, work, personal)
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
+    /// Recommend skills for a project based on its tech stack
+    Recommend {
+        /// Project directory (default: current)
+        #[arg(default_value = ".")]
+        path: String,
+    },
+    /// Show skills for the current session based on active profile
+    Session,
+    /// Interactive mode — create profiles, browse skills, manage everything with menus
+    Interactive,
+    /// Activate a skill's config (MCP, settings, hooks) in a project
+    Activate {
+        /// Full skill name
+        name: String,
+        /// Target project directory (default: current)
+        #[arg(short, long)]
+        dir: Option<String>,
+    },
+    /// Deactivate a skill's config from a project
+    Deactivate {
+        /// Full skill name
+        name: String,
+        /// Target project directory (default: current)
+        #[arg(short, long)]
+        dir: Option<String>,
+    },
+    /// List activated skills in a project
+    Activated {
+        /// Target project directory (default: current)
+        #[arg(short, long)]
+        dir: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileAction {
+    /// List all profiles
+    List,
+    /// Show skills in a profile
+    Show { name: String },
+    /// Add a skill to a profile
+    Add {
+        /// Profile name
+        profile: String,
+        /// Full skill name (e.g. "deep-research@claude-skills")
+        skill: String,
+    },
+    /// Remove a skill from a profile
+    Remove {
+        /// Profile name
+        profile: String,
+        /// Full skill name
+        skill: String,
+    },
+    /// Set the active profile
+    Use { name: String },
+    /// Show active profile
+    Active,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+
+    match cli {
+        Cli::Setup => cli::setup().await,
+        Cli::Serve => mcp::serve().await,
+        Cli::Search { query, limit } => cli::search(&query, limit).await,
+        Cli::List => cli::list().await,
+        Cli::Add { source, install } => cli::add(&source, install).await,
+        Cli::Remove { name } => cli::remove(&name).await,
+        Cli::Stats => cli::stats().await,
+        Cli::Export { discovery } => cli::export(discovery).await,
+        Cli::Import { file } => cli::import(&file).await,
+        Cli::Health => cli::health().await,
+        Cli::LoadPack { pack } => cli::load_pack(&pack).await,
+        Cli::Usage => cli::usage().await,
+        Cli::BugReport => cli::bug_report().await,
+        Cli::Update {
+            name,
+            dry_run,
+            retry_failed,
+        } => cli::update(name.as_deref(), dry_run, retry_failed).await,
+        Cli::Reindex => cli::reindex().await,
+        Cli::Prune { dry_run } => cli::prune(dry_run).await,
+        Cli::Recommend { path } => cli::recommend(&path).await,
+        Cli::Session => cli::session().await,
+        Cli::Interactive => {
+            interactive::run()?;
+            Ok(())
+        }
+        Cli::Profile { action } => cli::profile(action).await,
+        Cli::Activate { name, dir } => cli::activate(&name, dir.as_deref()).await,
+        Cli::Deactivate { name, dir } => cli::deactivate(&name, dir.as_deref()).await,
+        Cli::Activated { dir } => cli::activated(dir.as_deref()).await,
+    }
+}

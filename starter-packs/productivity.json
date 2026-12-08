@@ -1,0 +1,56 @@
+{
+  "pack": "productivity",
+  "description": "Developer productivity, automation, and workflow skills",
+  "skills": [
+    {
+      "name": "claude-automation-recommender",
+      "source_id": "anthropics/claude-plugins-official",
+      "description": "Recommend automation workflows for repetitive development tasks",
+      "tags": "automation,workflow,productivity,recommendations",
+      "triggers": "automate, automation, workflow automation, repetitive tasks, productivity, CI automation, build automation",
+      "install_cmd": "npx skills add anthropics/claude-plugins-official@claude-automation-recommender -g -y",
+      "source_url": "https://github.com/anthropics/claude-plugins-official"
+    },
+    {
+      "name": "agent-development",
+      "source_id": "anthropics/claude-plugins-official",
+      "description": "Build Claude Code agents, plugins, and skills",
+      "tags": "agent,plugin,skill,development,claude",
+      "triggers": "build agent, create plugin, write skill, agent development, Claude plugin, MCP server, skill authoring",
+      "install_cmd": "npx skills add anthropics/claude-plugins-official@agent-development -g -y",
+      "source_url": "https://github.com/anthropics/claude-plugins-official"
+    },
+    {
+      "name": "brand-guidelines",
+      "source_id": "anthropics/skills",
+      "description": "Maintain consistent brand voice and tone across AI-generated content",
+      "tags": "brand,voice,tone,consistency,writing",
+      "triggers": "brand voice, brand guidelines, consistent tone, writing style, brand identity, content voice, brand consistency",
+      "install_cmd": "npx skills add anthropics/skills@brand-guidelines -g -y",
+      "source_url": "https://github.com/anthropics/skills"
+    },
+    {
+      "name": "convex-reviewer",
+      "source_id": "convex/agent-skills",
+      "description": "Full-stack application review patterns with Convex backend",
+      "tags": "convex,fullstack,review,backend,patterns",
+      "triggers": "Convex, full-stack review, Convex backend, Convex functions, Convex schema, app review",
+      "install_cmd": "npx skills add convex/agent-skills@convex-reviewer -g -y",
+      "source_url": "https://github.com/convex/agent-skills"
+    },
+    {
+      "name": "skill-creation-guide",
+      "source_id": "builtin",
+      "description": "Meta-skill: how to write a good SKILL.md for Claude Code. Covers frontmatter schema, trigger phrases, capabilities section, anti-patterns, and testing. Use when creating new skills or improving existing ones.",
+      "tags": "meta,skill,authoring,claude-code",
+      "triggers": "creating a skill, writing SKILL.md, skill authoring, new skill, improve skill"
+    },
+    {
+      "name": "hook-development",
+      "source_id": "builtin",
+      "description": "How to write Claude Code hooks: PreToolUse, PostToolUse, Notification, and session hooks. Covers matcher patterns, shell vs TypeScript hooks, debugging hooks, and common patterns like auto-commit, lint gates, and notification routing. Use when writing or debugging hooks.",
+      "tags": "hooks,claude-code,automation,events",
+      "triggers": "writing hooks, hook development, PreToolUse, PostToolUse, claude code hooks, automate on tool use"
+    }
+  ]
+}

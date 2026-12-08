@@ -1,0 +1,1463 @@
+use rusqlite::{params, Connection, Result as SqlResult};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use thiserror::Error;
+
+#[derive(Error, Debug)]
+pub enum DbError {
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("no skill-stash directory: {0}")]
+    NoDataDir(String),
+    #[error("invalid data: {0}")]
+    InvalidData(String),
+}
+
+pub struct Database {
+    conn: Connection,
+}
+
+impl Database {
+    pub fn open() -> Result<Self, DbError> {
+        let path = db_path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        let conn = Connection::open(&path)?;
+        let db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> Result<(), DbError> {
+        self.conn.execute_batch(SCHEMA)?;
+        // v0.6 migration: add component_type and category columns
+        for col in [
+            "component_type TEXT DEFAULT 'skill'",
+            "category TEXT",
+            "topics TEXT",
+            "last_fetch_error TEXT",
+        ] {
+            let name = col.split_whitespace().next().unwrap();
+            let has = self
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM pragma_table_info('skills') WHERE name='{name}'"
+                    ),
+                    [],
+                    |r| r.get::<_, usize>(0),
+                )
+                .unwrap_or(0);
+            if has == 0 {
+                let _ = self
+                    .conn
+                    .execute_batch(&format!("ALTER TABLE skills ADD COLUMN {col};"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_skill(&self, skill: &SkillRow) -> Result<(), DbError> {
+        self.add_skill_no_rebuild(skill)?;
+        self.rebuild_fts()?;
+        Ok(())
+    }
+
+    pub fn add_skill_no_rebuild(&self, skill: &SkillRow) -> Result<(), DbError> {
+        let triggers = skill
+            .triggers
+            .clone()
+            .or_else(|| crate::fetch::auto_extract_triggers(&skill.description));
+        let category = skill
+            .category
+            .clone()
+            .or_else(|| auto_categorize(&skill.name, &skill.description, skill.tags.as_deref()));
+        let topics = skill
+            .topics
+            .clone()
+            .or_else(|| auto_topics(&skill.name, &skill.description, skill.tags.as_deref()));
+        let enriched = SkillRow {
+            full_name: skill.full_name.clone(),
+            name: skill.name.clone(),
+            source_id: skill.source_id.clone(),
+            description: skill.description.clone(),
+            tags: skill.tags.clone(),
+            triggers,
+            source_url: skill.source_url.clone(),
+            content: skill.content.clone(),
+            quality_score: skill.quality_score,
+            component_type: skill.component_type.clone(),
+            category,
+            topics,
+        };
+        let score = compute_quality_score(&enriched);
+        let content_hash = enriched.content.as_ref().map(|c| {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(c.as_bytes());
+            format!("{:x}", hasher.finalize())
+        });
+        self.conn.execute(
+            "INSERT OR REPLACE INTO skills (full_name, name, source_id, description, tags, triggers, source_url, content, content_hash, quality_score, component_type, category, topics)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                enriched.full_name, enriched.name, enriched.source_id, enriched.description,
+                enriched.tags, enriched.triggers, enriched.source_url, enriched.content,
+                content_hash, score, enriched.component_type, enriched.category, enriched.topics,
+            ],
+        )?;
+        // Auto-embed: every skill gets a searchable embedding on add
+        let embed_text = crate::embed::skill_embed_text(
+            &enriched.name,
+            &enriched.description,
+            enriched.tags.as_deref(),
+            enriched.triggers.as_deref(),
+        );
+        let embedding = crate::embed::hash_embed(&embed_text);
+        let emb_bytes = crate::embed::embedding_to_bytes(&embedding);
+        self.store_embedding(&enriched.full_name, &emb_bytes)?;
+        Ok(())
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SkillRow>, DbError> {
+        let sanitized = sanitize_fts_query(query);
+        if sanitized.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics
+             FROM skills_fts f
+             JOIN skills s ON s.rowid = f.rowid
+             WHERE skills_fts MATCH ?1
+             ORDER BY bm25(skills_fts, 5.0, 3.0, 2.0, 10.0)
+             LIMIT ?2"
+        )?;
+        let rows = stmt.query_map(params![sanitized, limit], |row| Ok(skill_from_row(row)))?;
+        rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
+    }
+
+    pub fn list_all(&self) -> Result<Vec<SkillRow>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, name, source_id, description, tags, triggers, source_url, content, quality_score, component_type, category, topics
+             FROM skills ORDER BY name"
+        )?;
+        let rows = stmt.query_map([], |row| Ok(skill_from_row(row)))?;
+        rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
+    }
+
+    pub fn get_skill(&self, full_name: &str) -> Result<Option<SkillRow>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, name, source_id, description, tags, triggers, source_url, content, quality_score, component_type, category, topics
+             FROM skills WHERE full_name = ?1"
+        )?;
+        let mut rows = stmt.query_map(params![full_name], |row| Ok(skill_from_row(row)))?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn record_load(&self, full_name: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE skills SET use_count = use_count + 1, last_used = datetime('now') WHERE full_name = ?1",
+            params![full_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_installed(&self, full_name: &str, path: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE skills SET installed = 1, install_path = ?2 WHERE full_name = ?1",
+            params![full_name, path],
+        )?;
+        Ok(())
+    }
+
+    pub fn log_operation(&self, op_type: &str, skill_name: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO operation_log (op_type, skill_name) VALUES (?1, ?2)",
+            params![op_type, skill_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn usage_report(&self) -> Result<UsageReport, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, use_count FROM skills WHERE use_count > 0 ORDER BY use_count DESC LIMIT 10"
+        )?;
+        let most_used: Vec<(String, i32)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        drop(stmt);
+        let total_loads: i64 =
+            self.conn
+                .query_row("SELECT COALESCE(SUM(use_count), 0) FROM skills", [], |r| {
+                    r.get(0)
+                })?;
+        let never_used: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM skills WHERE use_count = 0 AND content IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut stmt2 = self.conn.prepare(
+            "SELECT op_type, skill_name, created_at FROM operation_log ORDER BY id DESC LIMIT 20",
+        )?;
+        let recent_ops: Vec<(String, String, String)> = stmt2
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(UsageReport {
+            most_used,
+            total_loads,
+            never_used,
+            recent_ops,
+        })
+    }
+
+    pub fn stats(&self) -> Result<StatsResult, DbError> {
+        let total: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))?;
+        let with_content: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM skills WHERE content IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let (avg_q, min_q, max_q) = if total > 0 {
+            self.conn.query_row(
+                "SELECT AVG(quality_score), MIN(quality_score), MAX(quality_score) FROM skills",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, f64>(0)?,
+                        r.get::<_, i32>(1)?,
+                        r.get::<_, i32>(2)?,
+                    ))
+                },
+            )?
+        } else {
+            (0.0, 0, 0)
+        };
+        let mut top3_stmt = self.conn.prepare(
+            "SELECT full_name, quality_score FROM skills ORDER BY quality_score DESC LIMIT 3",
+        )?;
+        let top3: Vec<(String, i32)> = top3_stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        let mut src_stmt = self.conn.prepare(
+            "SELECT source_id, COUNT(*) FROM skills GROUP BY source_id ORDER BY COUNT(*) DESC",
+        )?;
+        let sources: Vec<(String, usize)> = src_stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        let db_bytes = db_path()
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Ok(StatsResult {
+            total,
+            with_content,
+            avg_quality: avg_q,
+            min_quality: min_q,
+            max_quality: max_q,
+            top3,
+            sources,
+            db_bytes,
+        })
+    }
+
+    pub fn export_all(&self) -> Result<String, DbError> {
+        let skills = self.list_all()?;
+        let exports: Vec<SkillExport> = skills
+            .into_iter()
+            .map(|s| SkillExport {
+                full_name: s.full_name,
+                name: s.name,
+                source_id: s.source_id,
+                description: s.description,
+                tags: s.tags,
+                triggers: s.triggers,
+                source_url: s.source_url,
+                quality_score: s.quality_score,
+                component_type: s.component_type,
+                category: s.category,
+                topics: s.topics,
+            })
+            .collect();
+        Ok(serde_json::to_string_pretty(&exports).unwrap_or_default())
+    }
+
+    pub fn export_discovery(&self) -> Result<String, DbError> {
+        let skills = self.list_all()?;
+        let skill_entries: Vec<serde_json::Value> = skills
+            .into_iter()
+            .map(|s| {
+                let topics_arr: Vec<&str> = s
+                    .topics
+                    .as_deref()
+                    .map(|t| t.split(',').collect())
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "name": s.name,
+                    "full_name": s.full_name,
+                    "type": s.component_type,
+                    "description": s.description,
+                    "topics": topics_arr,
+                    "source_url": s.source_url,
+                    "quality_score": s.quality_score,
+                    "has_content": s.content.is_some(),
+                })
+            })
+            .collect();
+        let exported_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string();
+        let discovery = serde_json::json!({
+            "$schema": "agentskills.io/discovery/0.2.0",
+            "provider": "skill-stash",
+            "version": env!("CARGO_PKG_VERSION"),
+            "exported_at": exported_at,
+            "count": skill_entries.len(),
+            "skills": skill_entries,
+        });
+        Ok(serde_json::to_string_pretty(&discovery).unwrap_or_default())
+    }
+
+    pub fn import_json(&self, json_str: &str) -> Result<usize, DbError> {
+        let exports: Vec<SkillExport> = serde_json::from_str(json_str)
+            .map_err(|e| DbError::InvalidData(format!("invalid JSON: {e}")))?;
+        let mut count = 0;
+        for e in exports {
+            self.add_skill_no_rebuild(&SkillRow {
+                full_name: e.full_name,
+                name: e.name,
+                source_id: e.source_id,
+                description: e.description,
+                tags: e.tags,
+                triggers: e.triggers,
+                source_url: e.source_url,
+                content: None,
+                quality_score: e.quality_score,
+                component_type: e.component_type,
+                category: e.category,
+                topics: e.topics,
+            })?;
+            count += 1;
+        }
+        self.rebuild_fts()?;
+        Ok(count)
+    }
+
+    pub fn remove_skill(&self, full_name: &str) -> Result<bool, DbError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM skills WHERE full_name = ?1",
+            params![full_name],
+        )?;
+        if deleted > 0 {
+            self.rebuild_fts()?;
+        }
+        Ok(deleted > 0)
+    }
+
+    pub fn health_check(&self) -> Result<HealthResult, DbError> {
+        let table_count: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )?;
+        let skill_count: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM skills", [], |r| r.get(0))?;
+        let fts_ok = self
+            .conn
+            .prepare("SELECT rowid FROM skills_fts LIMIT 1")
+            .and_then(|mut s| s.query([]).map(|_| ()))
+            .is_ok();
+        let mut issues = Vec::new();
+        let bad_desc: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM skills WHERE description = ''",
+            [],
+            |r| r.get(0),
+        )?;
+        if bad_desc > 0 {
+            issues.push(format!("{bad_desc} skills with empty description"));
+        }
+        let db_size_bytes = db_path()
+            .ok()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Ok(HealthResult {
+            db_size_bytes,
+            table_count,
+            fts_ok,
+            skill_count,
+            issues,
+        })
+    }
+
+    pub fn prune_unused(&self, dry_run: bool) -> Result<Vec<String>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT full_name FROM skills WHERE use_count = 0 AND content IS NULL")?;
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        if !dry_run && !names.is_empty() {
+            self.conn.execute(
+                "DELETE FROM skills WHERE use_count = 0 AND content IS NULL",
+                [],
+            )?;
+            self.rebuild_fts()?;
+        }
+        Ok(names)
+    }
+
+    // --- Embedding storage ---
+
+    pub fn get_skills_with_source_url(
+        &self,
+    ) -> Result<Vec<(String, String, Option<String>)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, source_url, content_hash FROM skills WHERE source_url IS NOT NULL AND source_url != ''"
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn update_skill_content(
+        &self,
+        full_name: &str,
+        content: &str,
+        hash: &str,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE skills SET content = ?1, content_hash = ?2, updated_at = datetime('now') WHERE full_name = ?3",
+            params![content, hash, full_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_failed_skills(&self) -> Result<Vec<(String, String, Option<String>)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, source_url, content_hash FROM skills WHERE last_fetch_error IS NOT NULL AND source_url LIKE 'https://%'"
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn mark_fetch_error(&self, full_name: &str, error: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE skills SET last_fetch_error = ?1 WHERE full_name = ?2",
+            params![error, full_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_fetch_error(&self, full_name: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE skills SET last_fetch_error = NULL WHERE full_name = ?1",
+            params![full_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_broken_skills(&self) -> Result<Vec<(String, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, last_fetch_error FROM skills WHERE last_fetch_error IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn store_embedding(&self, full_name: &str, embedding: &[u8]) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO skill_embeddings (full_name, embedding) VALUES (?1, ?2)",
+            params![full_name, embedding],
+        )?;
+        Ok(())
+    }
+
+    pub fn embedding_count(&self) -> Result<usize, DbError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COUNT(*) FROM skill_embeddings", [], |r| r.get(0))
+            .unwrap_or(0))
+    }
+
+    pub fn has_embedding(&self, full_name: &str) -> bool {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM skill_embeddings WHERE full_name = ?1",
+                params![full_name],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+
+    // shortcut: loads all embeddings per search, fine for <10K skills; cache or prefilter at scale
+    pub fn semantic_search(
+        &self,
+        query_embedding: &[f32],
+        limit: usize,
+    ) -> Result<Vec<(String, f32)>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT full_name, embedding FROM skill_embeddings")?;
+        let rows: Vec<(String, Vec<u8>)> = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+
+        let mut scored: Vec<(String, f32)> = rows
+            .into_iter()
+            .map(|(name, bytes)| {
+                let emb = crate::embed::bytes_to_embedding(&bytes);
+                let sim = crate::embed::cosine_similarity(query_embedding, &emb);
+                (name, sim)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(limit);
+        Ok(scored)
+    }
+
+    /// Hybrid search: BM25 keyword + semantic cosine similarity, merged and deduplicated.
+    pub fn hybrid_search(
+        &self,
+        query: &str,
+        query_embedding: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<SkillRow>, DbError> {
+        // BM25 results
+        let bm25_results = self.search(query, limit * 2);
+        let bm25 = bm25_results.unwrap_or_default();
+
+        // Build score map: BM25 matches get 1.0
+        let mut scores: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+        for (i, s) in bm25.iter().enumerate() {
+            // Higher rank = higher score (first result gets 1.0, decays)
+            let rank_score = 1.0 - (i as f32 * 0.1).min(0.9);
+            scores.insert(s.full_name.clone(), rank_score);
+        }
+
+        // Semantic results
+        if let Some(qe) = query_embedding {
+            if let Ok(sem) = self.semantic_search(qe, limit * 2) {
+                for (name, sim) in sem {
+                    // shortcut: simple max merge, upgrade to weighted blend when tuning matters
+                    let entry = scores.entry(name).or_insert(0.0);
+                    *entry = entry.max(sim);
+                }
+            }
+        }
+
+        // Sort by score, fetch full SkillRow for top N
+        let mut ranked: Vec<(String, f32)> = scores.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(limit);
+
+        let mut results = Vec::new();
+        for (name, _) in &ranked {
+            if let Ok(Some(row)) = self.get_skill(name) {
+                results.push(row);
+            }
+        }
+        Ok(results)
+    }
+
+    pub fn search_by_tags(&self, tags: &[&str], limit: usize) -> Result<Vec<SkillRow>, DbError> {
+        if tags.is_empty() {
+            return Ok(vec![]);
+        }
+        let conditions: Vec<String> = tags
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                format!(
+                    "(s.tags LIKE ?{} OR s.name LIKE ?{} OR s.description LIKE ?{})",
+                    i * 3 + 1,
+                    i * 3 + 2,
+                    i * 3 + 3
+                )
+            })
+            .collect();
+        let sql = format!(
+            "SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics,
+                    ({}) as match_count
+             FROM skills s
+             WHERE {}
+             ORDER BY match_count DESC, s.quality_score DESC
+             LIMIT ?{}",
+            tags.iter()
+                .enumerate()
+                .map(|(i, _)| format!("(CASE WHEN s.tags LIKE ?{} THEN 1 ELSE 0 END)", i * 3 + 1))
+                .collect::<Vec<_>>()
+                .join(" + "),
+            conditions.join(" OR "),
+            tags.len() * 3 + 1,
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut param_values: Vec<String> = Vec::new();
+        for tag in tags {
+            let pattern = format!("%{tag}%");
+            param_values.push(pattern.clone());
+            param_values.push(pattern.clone());
+            param_values.push(pattern);
+        }
+        param_values.push(limit.to_string());
+        let params: Vec<&dyn rusqlite::types::ToSql> = param_values
+            .iter()
+            .map(|v| v as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt.query_map(params.as_slice(), |r| {
+            Ok(SkillRow {
+                full_name: r.get(0)?,
+                name: r.get(1)?,
+                source_id: r.get(2)?,
+                description: r.get(3)?,
+                tags: r.get(4)?,
+                triggers: r.get(5)?,
+                source_url: r.get(6)?,
+                content: r.get(7)?,
+                quality_score: r.get(8)?,
+                component_type: r.get(9)?,
+                category: r.get(10)?,
+                topics: r.get(11)?,
+            })
+        })?;
+        rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
+    }
+
+    // --- Profile management ---
+
+    pub fn profile_create(&self, name: &str) -> Result<(), DbError> {
+        // Profile exists implicitly when skills are linked. Just validate the name.
+        if name.is_empty() || name.contains(' ') {
+            return Err(DbError::InvalidData(
+                "profile name must be non-empty with no spaces".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn profile_add_skill(&self, profile: &str, skill_name: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO profiles (profile_name, skill_name) VALUES (?1, ?2)",
+            params![profile, skill_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn profile_remove_skill(&self, profile: &str, skill_name: &str) -> Result<bool, DbError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM profiles WHERE profile_name = ?1 AND skill_name = ?2",
+            params![profile, skill_name],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    pub fn profile_list_all(&self) -> Result<Vec<(String, usize)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT profile_name, COUNT(*) FROM profiles GROUP BY profile_name ORDER BY profile_name",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn profile_get_skills(&self, profile: &str) -> Result<Vec<SkillRow>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics
+             FROM profiles p JOIN skills s ON p.skill_name = s.full_name
+             WHERE p.profile_name = ?1 ORDER BY s.name",
+        )?;
+        let rows = stmt
+            .query_map(params![profile], |r| {
+                Ok(SkillRow {
+                    full_name: r.get(0)?,
+                    name: r.get(1)?,
+                    source_id: r.get(2)?,
+                    description: r.get(3)?,
+                    tags: r.get(4)?,
+                    triggers: r.get(5)?,
+                    source_url: r.get(6)?,
+                    content: r.get(7)?,
+                    quality_score: r.get(8)?,
+                    component_type: r.get(9)?,
+                    category: r.get(10)?,
+                    topics: r.get(11)?,
+                })
+            })?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn profile_set_active(&self, name: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO config (key, value) VALUES ('active_profile', ?1)",
+            params![name],
+        )?;
+        Ok(())
+    }
+
+    pub fn profile_get_active(&self) -> Result<String, DbError> {
+        let active: String = self.conn.query_row(
+            "SELECT value FROM config WHERE key = 'active_profile'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(active)
+    }
+
+    // --- Recommendations ---
+
+    pub fn related_by_tags(
+        &self,
+        skill_names: &[&str],
+        limit: usize,
+    ) -> Result<Vec<(SkillRow, String)>, DbError> {
+        use std::collections::HashSet;
+
+        let mut source_tags: HashSet<String> = HashSet::new();
+        for name in skill_names {
+            if let Ok(Some(skill)) = self.get_skill(name) {
+                if let Some(tags) = &skill.tags {
+                    for t in tags.split(',') {
+                        let t = t.trim().to_lowercase();
+                        if !t.is_empty() {
+                            source_tags.insert(t);
+                        }
+                    }
+                }
+            }
+        }
+        if source_tags.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let exclude: HashSet<&str> = skill_names.iter().copied().collect();
+
+        // Lightweight query: only fetch name + tags, not full content BLOBs
+        let mut stmt = self
+            .conn
+            .prepare("SELECT full_name, tags FROM skills WHERE tags IS NOT NULL AND tags != ''")?;
+        let candidates: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+
+        let mut scored: Vec<(String, Vec<String>)> = Vec::new();
+        for (name, tags) in &candidates {
+            if exclude.contains(name.as_str()) {
+                continue;
+            }
+            let shared: Vec<String> = tags
+                .split(',')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty() && source_tags.contains(t.as_str()))
+                .collect();
+            if !shared.is_empty() {
+                scored.push((name.clone(), shared));
+            }
+        }
+
+        scored.sort_by_key(|a| std::cmp::Reverse(a.1.len()));
+
+        // Fetch full SkillRow only for the top N results
+        let top_names: Vec<String> = scored.iter().take(limit).map(|(n, _)| n.clone()).collect();
+        let top_shared: Vec<String> = scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, s)| s.join(","))
+            .collect();
+        let mut results = Vec::new();
+        for (name, shared) in top_names.into_iter().zip(top_shared) {
+            if let Ok(Some(skill)) = self.get_skill(&name) {
+                results.push((skill, shared));
+            }
+        }
+        Ok(results)
+    }
+
+    pub fn rebuild_fts(&self) -> Result<(), DbError> {
+        self.conn
+            .execute_batch("INSERT INTO skills_fts(skills_fts) VALUES('rebuild');")?;
+        Ok(())
+    }
+}
+
+fn skill_from_row(row: &rusqlite::Row) -> SkillRow {
+    SkillRow {
+        full_name: row.get(0).unwrap_or_default(),
+        name: row.get(1).unwrap_or_default(),
+        source_id: row.get(2).unwrap_or_default(),
+        description: row.get(3).unwrap_or_default(),
+        tags: row.get(4).unwrap_or_default(),
+        triggers: row.get(5).unwrap_or_default(),
+        source_url: row.get(6).unwrap_or_default(),
+        content: row.get(7).unwrap_or_default(),
+        quality_score: row.get(8).unwrap_or(0),
+        component_type: row
+            .get::<_, Option<String>>(9)
+            .unwrap_or_default()
+            .unwrap_or_else(|| "skill".into()),
+        category: row.get(10).unwrap_or_default(),
+        topics: row.get(11).unwrap_or_default(),
+    }
+}
+
+fn db_path() -> Result<PathBuf, DbError> {
+    let base = directories::BaseDirs::new()
+        .ok_or_else(|| DbError::NoDataDir("cannot determine home directory".into()))?;
+    Ok(base.home_dir().join(".skill-stash").join("skills.db"))
+}
+
+fn sanitize_fts_query(query: &str) -> String {
+    // Strip FTS5 operators and special chars, quote each term to prevent column:value parsing
+    query
+        .split_whitespace()
+        .filter(|w| !matches!(w.to_uppercase().as_str(), "AND" | "OR" | "NOT" | "NEAR"))
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn auto_categorize(name: &str, description: &str, tags: Option<&str>) -> Option<String> {
+    let text = format!("{name} {description} {}", tags.unwrap_or("")).to_lowercase();
+    let rules: &[(&[&str], &str)] = &[
+        (
+            &[
+                "security",
+                "owasp",
+                "vulnerability",
+                "auth",
+                "injection",
+                "xss",
+            ],
+            "security",
+        ),
+        (&["agent", "llm", "prompt", "mcp", "embedding", "rag"], "ai"),
+        (
+            &[
+                "react",
+                "vue",
+                "frontend",
+                "css",
+                "ui",
+                "component",
+                "tailwind",
+            ],
+            "dev",
+        ),
+        (
+            &["python", "rust", "go ", "java ", "kotlin", "swift"],
+            "dev",
+        ),
+        (
+            &["docker", "kubernetes", "k8s", "deploy", "ci/cd", "devops"],
+            "ops",
+        ),
+        (
+            &["database", "postgres", "redis", "sql", "migration"],
+            "data",
+        ),
+        (
+            &["test", "debug", "lint", "review", "quality", "coverage"],
+            "quality",
+        ),
+        (
+            &["hook", "skill", "workflow", "automation", "productivity"],
+            "meta",
+        ),
+        (&["seo", "marketing", "content", "analytics"], "creative"),
+    ];
+    for (keywords, cat) in rules {
+        if keywords.iter().any(|kw| text.contains(kw)) {
+            return Some(cat.to_string());
+        }
+    }
+    None
+}
+
+pub fn auto_topics(name: &str, description: &str, tags: Option<&str>) -> Option<String> {
+    let text = format!("{name} {description} {}", tags.unwrap_or("")).to_lowercase();
+    let rules: &[(&[&str], &str)] = &[
+        (
+            &[
+                "security",
+                "owasp",
+                "vulnerability",
+                "auth",
+                "injection",
+                "xss",
+                "audit",
+            ],
+            "security",
+        ),
+        (
+            &[
+                "frontend",
+                "css",
+                "ui",
+                "component",
+                "tailwind",
+                "html",
+                "dom",
+            ],
+            "frontend",
+        ),
+        (
+            &[
+                "backend", "server", "api", "rest", "graphql", "express", "endpoint",
+            ],
+            "backend",
+        ),
+        (
+            &[
+                "mobile",
+                "ios",
+                "android",
+                "flutter",
+                "react-native",
+                "swiftui",
+            ],
+            "mobile",
+        ),
+        (&["cli", "terminal", "command-line", "shell", "clap"], "cli"),
+        (&["agent", "llm", "prompt", "embedding", "rag", "ai"], "ai"),
+        (&["mcp", "tool_use", "stdio", "transport"], "mcp"),
+        (
+            &["test", "jest", "pytest", "kotest", "coverage", "tdd"],
+            "testing",
+        ),
+        (
+            &[
+                "docker",
+                "kubernetes",
+                "k8s",
+                "deploy",
+                "ci",
+                "devops",
+                "helm",
+            ],
+            "devops",
+        ),
+        (
+            &[
+                "database",
+                "postgres",
+                "redis",
+                "sql",
+                "migration",
+                "sqlite",
+                "mongo",
+            ],
+            "database",
+        ),
+        (
+            &[
+                "design",
+                "figma",
+                "typography",
+                "color",
+                "layout",
+                "inkwell",
+            ],
+            "design",
+        ),
+        (
+            &["animation", "gsap", "motion", "transition", "scroll"],
+            "animation",
+        ),
+        (
+            &["accessibility", "a11y", "wcag", "aria", "screen-reader"],
+            "a11y",
+        ),
+        (
+            &[
+                "performance",
+                "optimize",
+                "bundle",
+                "lazy",
+                "cache",
+                "profil",
+            ],
+            "performance",
+        ),
+        (
+            &["kotlin", "jetpack", "compose", "coroutine", "gradle"],
+            "kotlin",
+        ),
+        (&["rust", "cargo", "borrow", "lifetime", "unsafe"], "rust"),
+        (
+            &["python", "pip", "django", "fastapi", "flask", "ruff"],
+            "python",
+        ),
+        (&["flutter", "dart", "widget", "pubspec"], "flutter"),
+        (
+            &["cloudflare", "workers", "wrangler", "pages", "r2", "d1"],
+            "cloudflare",
+        ),
+        (
+            &["react", "jsx", "tsx", "hook", "useState", "nextjs", "remix"],
+            "react",
+        ),
+    ];
+    let mut topics = Vec::new();
+    for (keywords, topic) in rules {
+        if keywords.iter().any(|kw| text.contains(kw)) {
+            topics.push(*topic);
+        }
+    }
+    if topics.is_empty() {
+        None
+    } else {
+        Some(topics.join(","))
+    }
+}
+
+pub fn compute_quality_score(skill: &SkillRow) -> i32 {
+    let mut score = 0i32;
+    if !skill.name.is_empty() {
+        score += 10;
+    }
+    if skill.description.len() > 10 {
+        score += 15;
+    }
+    if skill.tags.as_ref().is_some_and(|t| !t.is_empty()) {
+        score += 10;
+    }
+    if skill.triggers.as_ref().is_some_and(|t| {
+        let count = t.split([';', ',']).filter(|s| !s.trim().is_empty()).count();
+        count >= 3
+    }) {
+        score += 20;
+    }
+    if skill.content.as_ref().is_some_and(|c| c.len() > 100) {
+        score += 15;
+    }
+    if skill.source_url.as_ref().is_some_and(|u| !u.is_empty()) {
+        score += 10;
+    }
+    // sanitization: 10pts if content has no injection warnings
+    if let Some(content) = &skill.content {
+        let (_, warnings) = crate::sanitize::sanitize_skill_content(content);
+        if warnings.is_empty() {
+            score += 10;
+        }
+    } else {
+        score += 10;
+    }
+    score
+}
+
+pub struct HealthResult {
+    pub db_size_bytes: u64,
+    pub table_count: usize,
+    pub fts_ok: bool,
+    pub skill_count: usize,
+    pub issues: Vec<String>,
+}
+
+pub struct StatsResult {
+    pub total: usize,
+    pub with_content: usize,
+    pub avg_quality: f64,
+    pub min_quality: i32,
+    pub max_quality: i32,
+    pub top3: Vec<(String, i32)>,
+    pub sources: Vec<(String, usize)>,
+    pub db_bytes: u64,
+}
+
+pub struct UsageReport {
+    pub most_used: Vec<(String, i32)>,
+    pub total_loads: i64,
+    pub never_used: usize,
+    pub recent_ops: Vec<(String, String, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SkillExport {
+    pub full_name: String,
+    pub name: String,
+    pub source_id: String,
+    pub description: String,
+    pub tags: Option<String>,
+    pub triggers: Option<String>,
+    pub source_url: Option<String>,
+    pub quality_score: i32,
+    #[serde(default = "default_component_type")]
+    pub component_type: String,
+    pub category: Option<String>,
+    pub topics: Option<String>,
+}
+
+fn default_component_type() -> String {
+    "skill".into()
+}
+
+pub struct SkillRow {
+    pub full_name: String,
+    pub name: String,
+    pub source_id: String,
+    pub description: String,
+    pub tags: Option<String>,
+    pub triggers: Option<String>,
+    pub source_url: Option<String>,
+    pub content: Option<String>,
+    pub quality_score: i32,
+    pub component_type: String,
+    pub category: Option<String>,
+    pub topics: Option<String>,
+}
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS skills (
+    full_name    TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    source_id    TEXT NOT NULL,
+    parent_name  TEXT,
+    description  TEXT NOT NULL,
+    tags         TEXT,
+    triggers     TEXT,
+    source_url   TEXT,
+    install_cmd  TEXT,
+    content      TEXT,
+    content_hash TEXT,
+    quality_score INTEGER DEFAULT 0,
+    installed    INTEGER DEFAULT 0,
+    install_path TEXT,
+    pinned       INTEGER DEFAULT 0,
+    deprecated   INTEGER DEFAULT 0,
+    deprecated_by TEXT,
+    requires_mcp TEXT,
+    added_at     TEXT DEFAULT (datetime('now')),
+    updated_at   TEXT,
+    last_used    TEXT,
+    use_count    INTEGER DEFAULT 0,
+    disk_bytes   INTEGER DEFAULT 0
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(
+    name, description, tags, triggers,
+    content='skills',
+    content_rowid='rowid'
+);
+
+CREATE TABLE IF NOT EXISTS profiles (
+    profile_name TEXT,
+    skill_name   TEXT REFERENCES skills(full_name) ON DELETE CASCADE,
+    added_at     TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (profile_name, skill_name)
+);
+
+CREATE TABLE IF NOT EXISTS config (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+INSERT OR IGNORE INTO config VALUES ('active_profile', 'default');
+
+CREATE TABLE IF NOT EXISTS project_cache (
+    project_path TEXT,
+    skill_name   TEXT REFERENCES skills(full_name) ON DELETE CASCADE,
+    matched_at   TEXT DEFAULT (datetime('now')),
+    source       TEXT DEFAULT 'search',
+    PRIMARY KEY (project_path, skill_name)
+);
+
+CREATE TABLE IF NOT EXISTS skill_embeddings (
+    full_name  TEXT PRIMARY KEY REFERENCES skills(full_name) ON DELETE CASCADE,
+    embedding  BLOB NOT NULL,
+    model      TEXT DEFAULT 'all-minilm',
+    created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS operation_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_type    TEXT NOT NULL,
+    skill_name TEXT NOT NULL,
+    old_data   TEXT,
+    new_data   TEXT,
+    created_at TEXT DEFAULT (datetime('now'))
+);
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_skill(full_name: &str, name: &str, desc: &str, content: Option<&str>) -> SkillRow {
+        SkillRow {
+            full_name: full_name.into(),
+            name: name.into(),
+            source_id: full_name.rsplit('@').next().unwrap_or("local").into(),
+            description: desc.into(),
+            tags: None,
+            triggers: None,
+            source_url: None,
+            content: content.map(|s| s.into()),
+            quality_score: 0,
+            component_type: "skill".into(),
+            category: None,
+            topics: None,
+        }
+    }
+
+    #[test]
+    fn test_open_in_memory() {
+        let db = Database::open_in_memory().unwrap();
+        let results = db.list_all().unwrap();
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn test_add_and_search() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&SkillRow {
+            full_name: "react-patterns@vercel".into(),
+            name: "react-patterns".into(),
+            source_id: "vercel".into(),
+            description: "React component patterns and best practices".into(),
+            tags: Some("react,frontend,components".into()),
+            triggers: Some("building React components, hook patterns, state management".into()),
+            source_url: None,
+            content: Some("# React Patterns\nUse these patterns...".into()),
+            quality_score: 75,
+            component_type: "skill".into(),
+            category: Some("dev".into()),
+            topics: None,
+        })
+        .unwrap();
+
+        let results = db.search("react component", 5).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].full_name, "react-patterns@vercel");
+    }
+
+    #[test]
+    fn test_get_skill() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&test_skill(
+            "test-skill@local",
+            "test-skill",
+            "A test skill",
+            Some("body"),
+        ))
+        .unwrap();
+
+        assert!(db.get_skill("test-skill@local").unwrap().is_some());
+        assert!(db.get_skill("nonexistent@x").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_sanitize_fts_query() {
+        assert_eq!(sanitize_fts_query("react OR vue"), "\"react\" \"vue\"");
+        assert_eq!(sanitize_fts_query("react (hooks)"), "\"react\" \"hooks\"");
+        assert_eq!(sanitize_fts_query("\"exact match\""), "\"exact\" \"match\"");
+        assert_eq!(sanitize_fts_query("NOT bad"), "\"bad\"");
+        assert_eq!(sanitize_fts_query(""), "");
+        assert_eq!(sanitize_fts_query("***"), "");
+        assert_eq!(sanitize_fts_query("react-patterns"), "\"react-patterns\"");
+    }
+
+    #[test]
+    fn test_search_with_special_chars() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&test_skill(
+            "test@local",
+            "test",
+            "A test skill for validation",
+            None,
+        ))
+        .unwrap();
+        // Should not crash on FTS5 operator chars
+        assert!(db.search("test OR \"something\"", 5).is_ok());
+        assert!(db.search("(nested) AND query", 5).is_ok());
+        assert!(db.search("***", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_remove_skill() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&test_skill(
+            "removeme@local",
+            "removeme",
+            "Will be removed",
+            None,
+        ))
+        .unwrap();
+        assert!(db.get_skill("removeme@local").unwrap().is_some());
+        assert!(db.remove_skill("removeme@local").unwrap());
+        assert!(db.get_skill("removeme@local").unwrap().is_none());
+        assert!(!db.remove_skill("nonexistent@x").unwrap());
+    }
+
+    #[test]
+    fn test_quality_scorer() {
+        // "short" = 5 chars, desc exists (20pts) but <=50 chars. Total: 20
+        let bare = test_skill("x@y", "x", "short", None);
+        assert_eq!(compute_quality_score(&bare), 20);
+
+        // name(10) + desc>10(15) + tags(10) + triggers≥3(20) + content>100(15) + url(10) + sanitize(10) = 90
+        let full = SkillRow {
+            tags: Some("a,b".into()),
+            triggers: Some("when building; when debugging; when testing".into()),
+            source_url: Some("https://example.com".into()),
+            content: Some("# My Skill\n\nThis is a real skill with actual content that is more than one hundred characters long for quality scoring validation purposes.\n".into()),
+            ..test_skill("x@y", "x", "A description that is more than ten characters", None)
+        };
+        assert_eq!(compute_quality_score(&full), 90);
+
+        // empty name + empty desc: sanitize-no-content(10) only
+        let empty = SkillRow {
+            name: String::new(),
+            ..test_skill("@y", "", "", None)
+        };
+        assert_eq!(compute_quality_score(&empty), 10);
+    }
+
+    #[test]
+    fn test_export_import_roundtrip() {
+        let db1 = Database::open_in_memory().unwrap();
+        db1.add_skill(&SkillRow {
+            tags: Some("t".into()),
+            content: Some("body".into()),
+            ..test_skill("a@src", "a", "Skill A", None)
+        })
+        .unwrap();
+        db1.add_skill(&SkillRow {
+            triggers: Some("when b".into()),
+            ..test_skill("b@src", "b", "Skill B", None)
+        })
+        .unwrap();
+
+        let json = db1.export_all().unwrap();
+        let db2 = Database::open_in_memory().unwrap();
+        let imported = db2.import_json(&json).unwrap();
+        assert_eq!(imported, 2);
+        assert_eq!(db2.list_all().unwrap().len(), 2);
+        assert!(db2.get_skill("a@src").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_health_check() {
+        let db = Database::open_in_memory().unwrap();
+        let h = db.health_check().unwrap();
+        assert!(h.fts_ok);
+        assert!(h.issues.is_empty());
+        assert_eq!(h.skill_count, 0);
+        assert!(h.table_count >= 5);
+    }
+
+    #[test]
+    fn test_prune_unused() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&test_skill(
+            "has-content@local",
+            "has-content",
+            "keep me",
+            Some("body"),
+        ))
+        .unwrap();
+        db.add_skill(&test_skill(
+            "no-content@local",
+            "no-content",
+            "prune me",
+            None,
+        ))
+        .unwrap();
+        let dry = db.prune_unused(true).unwrap();
+        assert_eq!(dry, vec!["no-content@local"]);
+        assert_eq!(db.list_all().unwrap().len(), 2); // dry-run doesn't delete
+        let pruned = db.prune_unused(false).unwrap();
+        assert_eq!(pruned, vec!["no-content@local"]);
+        assert_eq!(db.list_all().unwrap().len(), 1);
+        assert!(db.get_skill("has-content@local").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_add_skill_auto_scores() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&SkillRow {
+            tags: Some("tag".into()),
+            triggers: Some("when building; when debugging; when testing".into()),
+            source_url: Some("https://x.com".into()),
+            content: Some("# Scored Skill\n\nThis is a real skill with actual content that is more than one hundred characters long for quality scoring validation purposes.\n".into()),
+            ..test_skill("scored@local", "scored", "A description longer than ten characters", None)
+        })
+        .unwrap();
+        let skill = db.get_skill("scored@local").unwrap().unwrap();
+        // name(10) + desc>10(15) + tags(10) + triggers≥3(20) + content>100(15) + url(10) + sanitize(10) = 90
+        assert_eq!(skill.quality_score, 90);
+    }
+
+    #[test]
+    fn test_content_hash_sha256() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&SkillRow {
+            content: Some("test content for hashing".into()),
+            ..test_skill("hash-test@local", "hash-test", "hash test", None)
+        })
+        .unwrap();
+        let hash: Option<String> = db
+            .conn
+            .query_row(
+                "SELECT content_hash FROM skills WHERE full_name = ?1",
+                params!["hash-test@local"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let hash = hash.expect("content_hash should be set");
+        assert_eq!(hash.len(), 64, "SHA-256 hash should be 64 hex chars");
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn test_update_skill_content() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&SkillRow {
+            content: Some("old content".into()),
+            source_url: Some("https://example.com".into()),
+            ..test_skill("updatable@local", "updatable", "updatable skill", None)
+        })
+        .unwrap();
+        let skills = db.get_skills_with_source_url().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].0, "updatable@local");
+
+        db.update_skill_content("updatable@local", "new content", "newhash123")
+            .unwrap();
+        let skill = db.get_skill("updatable@local").unwrap().unwrap();
+        assert_eq!(skill.content.unwrap(), "new content");
+    }
+}

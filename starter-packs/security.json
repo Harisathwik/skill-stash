@@ -1,0 +1,60 @@
+{
+  "pack": "security",
+  "description": "Essential security skills for every project",
+  "skills": [
+    {
+      "name": "security-review",
+      "source_id": "getsentry/skills",
+      "description": "OWASP vulnerability detection and remediation for web applications",
+      "tags": "security,owasp,vulnerability,scanning,web",
+      "triggers": "security audit, vulnerability scan, OWASP, XSS, SQL injection, CSRF, authentication review, secrets detection, security review, penetration test",
+      "install_cmd": "npx skills add getsentry/skills@security-review -g -y",
+      "source_url": "https://github.com/getsentry/skills"
+    },
+    {
+      "name": "find-security-vulnerabilities",
+      "source_id": "usestrix/strix",
+      "description": "Automated security vulnerability scanning across codebases",
+      "tags": "security,vulnerability,scanning,automated,SAST",
+      "triggers": "find vulnerabilities, security scan, code scanning, static analysis, vulnerability detection, insecure code, security check",
+      "install_cmd": "npx skills add usestrix/strix@find-security-vulnerabilities -g -y",
+      "source_url": "https://github.com/usestrix/strix"
+    },
+    {
+      "name": "application-security-testing",
+      "source_id": "usestrix/strix",
+      "description": "SAST and DAST application security testing patterns",
+      "tags": "security,SAST,DAST,testing,application",
+      "triggers": "application security, SAST, DAST, security testing, pen test, dynamic analysis, static analysis, code review security",
+      "install_cmd": "npx skills add usestrix/strix@application-security-testing -g -y",
+      "source_url": "https://github.com/usestrix/strix"
+    },
+    {
+      "name": "github-actions-hardening",
+      "source_id": "github/awesome-copilot",
+      "description": "Harden CI/CD pipelines against supply chain attacks",
+      "tags": "security,CI,CD,github-actions,supply-chain",
+      "triggers": "CI security, GitHub Actions hardening, supply chain, pipeline security, workflow security, CI/CD hardening",
+      "install_cmd": "npx skills add github/awesome-copilot@github-actions-hardening -g -y",
+      "source_url": "https://github.com/github/awesome-copilot"
+    },
+    {
+      "name": "creating-secrets-best-practices",
+      "source_id": "aws/agent-toolkit",
+      "description": "Secrets management and rotation patterns for cloud applications",
+      "tags": "security,secrets,management,rotation,AWS",
+      "triggers": "secrets management, API keys, credentials, secret rotation, vault, environment variables, secrets best practices",
+      "install_cmd": "npx skills add aws/agent-toolkit@creating-secrets-best-practices -g -y",
+      "source_url": "https://github.com/aws/agent-toolkit"
+    },
+    {
+      "name": "cloudflare-deploy",
+      "source_id": "openai/skills",
+      "description": "Secure Cloudflare Workers and Pages deployment patterns",
+      "tags": "cloudflare,deploy,workers,pages,security",
+      "triggers": "Cloudflare deploy, Workers deployment, Pages deploy, edge deployment, Cloudflare security",
+      "install_cmd": "npx skills add openai/skills@cloudflare-deploy -g -y",
+      "source_url": "https://github.com/openai/skills"
+    }
+  ]
+}

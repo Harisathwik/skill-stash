@@ -1,0 +1,60 @@
+{
+  "pack": "frontend",
+  "description": "Frontend development, React, design, and UI skills",
+  "skills": [
+    {
+      "name": "vercel-react-best-practices",
+      "source_id": "vercel-labs/agent-skills",
+      "description": "React hooks, components, and performance patterns from Vercel Engineering",
+      "tags": "react,hooks,components,performance,vercel,frontend",
+      "triggers": "React best practices, React hooks, React components, React performance, Vercel React, build React app, React patterns, JSX, frontend components",
+      "install_cmd": "npx skills add vercel-labs/agent-skills@vercel-react-best-practices -g -y",
+      "source_url": "https://github.com/vercel-labs/agent-skills"
+    },
+    {
+      "name": "vercel-composition-patterns",
+      "source_id": "vercel-labs/agent-skills",
+      "description": "React composition and design patterns for scalable applications",
+      "tags": "react,composition,patterns,design,scalable",
+      "triggers": "React composition, component patterns, React design patterns, scalable React, compound components, render props, HOC",
+      "install_cmd": "npx skills add vercel-labs/agent-skills@vercel-composition-patterns -g -y",
+      "source_url": "https://github.com/vercel-labs/agent-skills"
+    },
+    {
+      "name": "design-mobile-apps",
+      "source_id": "designed-by-ai/skills",
+      "description": "Mobile app UI/UX design patterns and best practices",
+      "tags": "mobile,design,UI,UX,app,patterns",
+      "triggers": "mobile app design, app UI, mobile UX, app layout, mobile interface, iOS design, Android design, app wireframe",
+      "install_cmd": "npx skills add designed-by-ai/skills@design-mobile-apps -g -y",
+      "source_url": "https://github.com/designed-by-ai/skills"
+    },
+    {
+      "name": "web-component-design",
+      "source_id": "wshobson/agents",
+      "description": "Web component architecture and design system patterns",
+      "tags": "web-components,design-system,architecture,custom-elements",
+      "triggers": "web components, design system, component library, custom elements, shadow DOM, component architecture",
+      "install_cmd": "npx skills add wshobson/agents@web-component-design -g -y",
+      "source_url": "https://github.com/wshobson/agents"
+    },
+    {
+      "name": "vercel-react-view-transitions",
+      "source_id": "vercel-labs/agent-skills",
+      "description": "React view transitions and animation patterns",
+      "tags": "react,transitions,animation,view-transitions,motion",
+      "triggers": "React transitions, view transitions, React animation, page transitions, route transitions, animated navigation",
+      "install_cmd": "npx skills add vercel-labs/agent-skills@vercel-react-view-transitions -g -y",
+      "source_url": "https://github.com/vercel-labs/agent-skills"
+    },
+    {
+      "name": "frontend-design",
+      "source_id": "vercel-labs/agent-eval",
+      "description": "Frontend evaluation and design quality assessment",
+      "tags": "frontend,design,evaluation,quality,assessment",
+      "triggers": "frontend design, design evaluation, UI quality, design review, frontend assessment, landing page, website design, build a site, make it pretty",
+      "install_cmd": "npx skills add vercel-labs/agent-eval@frontend-design -g -y",
+      "source_url": "https://github.com/vercel-labs/agent-eval"
+    }
+  ]
+}
