@@ -197,8 +197,7 @@ impl App {
                     let skill_dir = base.home_dir().join(".claude").join("skills").join(&name);
                     if skill_dir.exists() {
                         let _ = std::fs::remove_dir_all(&skill_dir);
-                        self.status_msg =
-                            Some("Uninstalled from disk (kept in collection)".into());
+                        self.status_msg = Some("Uninstalled from disk (kept in collection)".into());
                         self.reload_skills();
                     } else {
                         self.status_msg = Some("Not installed on disk".into());
