@@ -138,21 +138,53 @@ impl App {
 
         match action {
             "Install to disk" => {
-                if has_content {
-                    if let Ok(Some(full)) = self.db.get_skill(&full_name) {
-                        if let Some(c) = &full.content {
-                            match crate::cli::write_skill_to_disk(&name, c) {
-                                Ok(p) => {
-                                    let _ =
-                                        self.db.mark_installed(&full_name, &p.to_string_lossy());
-                                    self.status_msg = Some(format!("Installed → {}", p.display()));
-                                }
-                                Err(e) => self.status_msg = Some(format!("Error: {e}")),
+                // Auto-fetch content if missing
+                let content = if has_content {
+                    self.db
+                        .get_skill(&full_name)
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.content)
+                } else if let Some(url) = skill.source_url.clone() {
+                    if url.starts_with("https://") {
+                        self.status_msg = Some(format!("Fetching {full_name}..."));
+                        let fetched = tokio::task::block_in_place(|| {
+                            tokio::runtime::Handle::current()
+                                .block_on(crate::fetch::fetch_skill(&url))
+                        });
+                        match fetched {
+                            Ok(f) => {
+                                let hash = {
+                                    use sha2::{Digest, Sha256};
+                                    let mut h = Sha256::new();
+                                    h.update(f.content.as_bytes());
+                                    format!("{:x}", h.finalize())
+                                };
+                                let _ = self.db.update_skill_content(&full_name, &f.content, &hash);
+                                Some(f.content)
+                            }
+                            Err(e) => {
+                                self.status_msg = Some(format!("Fetch failed: {e}"));
+                                None
                             }
                         }
+                    } else {
+                        None
                     }
                 } else {
-                    self.status_msg = Some("No content to install".into());
+                    None
+                };
+                if let Some(c) = content {
+                    match crate::cli::write_skill_to_disk(&name, &c) {
+                        Ok(p) => {
+                            let _ = self.db.mark_installed(&full_name, &p.to_string_lossy());
+                            self.status_msg = Some(format!("Installed → {}", p.display()));
+                            self.reload_skills();
+                        }
+                        Err(e) => self.status_msg = Some(format!("Error: {e}")),
+                    }
+                } else if self.status_msg.is_none() {
+                    self.status_msg = Some("No content and no source URL to fetch from".into());
                 }
             }
             "Uninstall (disk + collection)" => {
@@ -293,7 +325,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         .iter()
         .map(|&idx| {
             let s = &app.skills[idx];
-            let flag = if s.content.is_some() { "+" } else { "-" };
+            let flag = crate::cli::install_indicator(&s.name, s.content.as_deref());
             ListItem::new(format!("[{flag}] {}", s.full_name))
         })
         .collect();

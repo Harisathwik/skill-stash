@@ -61,6 +61,36 @@ pub fn is_installed_on_disk(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Three-state install indicator:
+/// "I " = installed on disk, up to date
+/// "I*" = installed on disk, DB has newer content
+/// "+ " = content in DB, not installed
+/// "- " = no content
+pub fn install_indicator(name: &str, db_content: Option<&str>) -> &'static str {
+    if is_installed_on_disk(name) {
+        if let Some(db_c) = db_content {
+            if let Some(base) = directories::BaseDirs::new() {
+                let path = base
+                    .home_dir()
+                    .join(".claude")
+                    .join("skills")
+                    .join(name)
+                    .join("SKILL.md");
+                if let Ok(disk) = std::fs::read_to_string(&path) {
+                    if disk != db_c {
+                        return "I*";
+                    }
+                }
+            }
+        }
+        "I "
+    } else if db_content.is_some() {
+        "+ "
+    } else {
+        "- "
+    }
+}
+
 fn interactive_actions(db: &Database, skills: &[crate::db::SkillRow]) -> anyhow::Result<()> {
     use inquire::{Confirm, MultiSelect, Select, Text};
 
@@ -86,14 +116,40 @@ fn interactive_actions(db: &Database, skills: &[crate::db::SkillRow]) -> anyhow:
     match action {
         "Install to disk" => {
             for name in &selected {
-                if let Ok(Some(skill)) = db.get_skill(name) {
+                if let Ok(Some(mut skill)) = db.get_skill(name) {
+                    // Auto-fetch content if missing
+                    if skill.content.is_none() {
+                        if let Some(url) = &skill.source_url {
+                            if url.starts_with("https://") {
+                                eprintln!("Fetching content for {name}...");
+                                let rt = tokio::runtime::Handle::current();
+                                let fetched = tokio::task::block_in_place(|| {
+                                    rt.block_on(crate::fetch::fetch_skill(url))
+                                });
+                                match fetched {
+                                    Ok(f) => {
+                                        use sha2::{Digest, Sha256};
+                                        let mut h = Sha256::new();
+                                        h.update(f.content.as_bytes());
+                                        let hash = format!("{:x}", h.finalize());
+                                        let _ = db.update_skill_content(name, &f.content, &hash);
+                                        skill.content = Some(f.content);
+                                    }
+                                    Err(e) => eprintln!("  Fetch failed: {e}"),
+                                }
+                            }
+                        }
+                    }
                     if let Some(content) = &skill.content {
                         match write_skill_to_disk(&skill.name, content) {
-                            Ok(path) => println!("Installed {} -> {}", name, path.display()),
+                            Ok(path) => {
+                                let _ = db.mark_installed(name, &path.to_string_lossy());
+                                println!("Installed {} -> {}", name, path.display());
+                            }
                             Err(e) => eprintln!("Failed {}: {e}", name),
                         }
                     } else {
-                        eprintln!("{}: no content to install", name);
+                        eprintln!("{}: no content and no source URL to fetch from", name);
                     }
                 }
             }
@@ -158,16 +214,8 @@ pub async fn search(
     }
 
     for s in &results {
-        let has_content = if s.content.is_some() { "+" } else { "-" };
-        let installed = if is_installed_on_disk(&s.name) {
-            "I"
-        } else {
-            " "
-        };
-        println!(
-            "[{has_content}{installed}] {:<40} {}",
-            s.full_name, s.description
-        );
+        let indicator = install_indicator(&s.name, s.content.as_deref());
+        println!("[{indicator}] {:<40} {}", s.full_name, s.description);
         if let Some(tags) = &s.tags {
             println!("    tags: {tags}");
         }
