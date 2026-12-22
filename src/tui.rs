@@ -185,18 +185,35 @@ fn draw(frame: &mut Frame, app: &mut App) {
                     "[-] no"
                 }),
             ]),
+            Line::from(vec![
+                Span::raw("Installed:"),
+                Span::raw(if crate::cli::is_installed_on_disk(&s.name) {
+                    " yes (on disk)"
+                } else {
+                    " no"
+                }),
+            ]),
             Line::from(""),
             Line::from("Description:"),
         ];
-        // Wrap description
-        for chunk in s.description.as_bytes().chunks(60) {
-            if let Ok(text) = std::str::from_utf8(chunk) {
-                lines.push(Line::from(format!("  {text}")));
+        // Wrap description (char-safe)
+        let desc = &s.description;
+        let mut pos = 0;
+        for (i, _) in desc.char_indices() {
+            if i - pos >= 55 {
+                lines.push(Line::from(format!("  {}", &desc[pos..i])));
+                pos = i;
             }
+        }
+        if pos < desc.len() {
+            lines.push(Line::from(format!("  {}", &desc[pos..])));
         }
         if let Some(url) = &s.source_url {
             lines.push(Line::from(""));
-            lines.push(Line::from(format!("URL: {url}")));
+            lines.push(Line::from(format!(
+                "Origin: {}",
+                crate::cli::format_source_url(url)
+            )));
         }
         lines
     } else {

@@ -154,6 +154,29 @@ impl Database {
         rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
     }
 
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        source: Option<&str>,
+        exclude: Option<&str>,
+    ) -> Result<Vec<SkillRow>, DbError> {
+        let all = self.search(query, limit * 3)?;
+        let filtered: Vec<SkillRow> = all
+            .into_iter()
+            .filter(|s| match source {
+                Some(src) => s.source_id == src,
+                None => true,
+            })
+            .filter(|s| match exclude {
+                Some(exc) => s.source_id != exc,
+                None => true,
+            })
+            .take(limit)
+            .collect();
+        Ok(filtered)
+    }
+
     pub fn list_lightweight(&self) -> Result<Vec<SkillRow>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT full_name, name, source_id, description, tags, triggers, source_url, NULL, quality_score, component_type, category, topics

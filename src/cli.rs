@@ -29,12 +29,54 @@ pub fn write_skill_to_disk(name: &str, content: &str) -> anyhow::Result<std::pat
     Ok(skill_path)
 }
 
-pub async fn search(query: &str, limit: usize) -> anyhow::Result<()> {
+pub fn format_source_url(url: &str) -> String {
+    if url.contains("raw.githubusercontent.com") {
+        let parts: Vec<&str> = url.split('/').collect();
+        if parts.len() >= 5 {
+            return format!("{}/{}", parts[3], parts[4]);
+        }
+    }
+    if url.contains("github.com") {
+        let parts: Vec<&str> = url.split('/').collect();
+        if parts.len() >= 5 {
+            return format!("{}/{}", parts[3], parts[4]);
+        }
+    }
+    if url.starts_with("C:") || url.starts_with("/") || url.starts_with("D:") {
+        return "local".into();
+    }
+    url.to_string()
+}
+
+pub fn is_installed_on_disk(name: &str) -> bool {
+    directories::BaseDirs::new()
+        .map(|base| {
+            base.home_dir()
+                .join(".claude")
+                .join("skills")
+                .join(name)
+                .join("SKILL.md")
+                .exists()
+        })
+        .unwrap_or(false)
+}
+
+pub async fn search(
+    query: &str,
+    limit: usize,
+    source: Option<&str>,
+    exclude: Option<&str>,
+) -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
-    let query_emb = crate::embed::embed_text(query).await.ok();
-    let results = db
-        .hybrid_search(query, query_emb.as_deref(), limit)
-        .map_err(|e| anyhow::anyhow!(e))?;
+
+    let results = if source.is_some() || exclude.is_some() {
+        db.search_filtered(query, limit, source, exclude)
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        let query_emb = crate::embed::embed_text(query).await.ok();
+        db.hybrid_search(query, query_emb.as_deref(), limit)
+            .map_err(|e| anyhow::anyhow!(e))?
+    };
 
     if results.is_empty() {
         eprintln!("No skills match '{query}'.");
@@ -42,13 +84,21 @@ pub async fn search(query: &str, limit: usize) -> anyhow::Result<()> {
     }
 
     for s in &results {
-        let content_flag = if s.content.is_some() { "+" } else { "-" };
-        println!("[{content_flag}] {:<40} {}", s.full_name, s.description);
+        let has_content = if s.content.is_some() { "+" } else { "-" };
+        let installed = if is_installed_on_disk(&s.name) {
+            "I"
+        } else {
+            " "
+        };
+        println!(
+            "[{has_content}{installed}] {:<40} {}",
+            s.full_name, s.description
+        );
         if let Some(tags) = &s.tags {
             println!("    tags: {tags}");
         }
         if let Some(url) = &s.source_url {
-            println!("    source: {url}");
+            println!("    origin: {}", format_source_url(url));
         }
     }
 

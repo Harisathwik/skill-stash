@@ -30,6 +30,12 @@ enum Cli {
         /// Maximum results
         #[arg(short = 'n', long, default_value_t = 5)]
         limit: usize,
+        /// Filter by source (e.g. "ecc", "claude-skills")
+        #[arg(short, long)]
+        source: Option<String>,
+        /// Exclude a source from results (e.g. "ui-skills")
+        #[arg(short, long)]
+        exclude: Option<String>,
     },
     /// List all skills in the collection
     List,
@@ -168,7 +174,12 @@ async fn main() -> anyhow::Result<()> {
     match cli {
         Cli::Setup => cli::setup().await,
         Cli::Serve => mcp::serve().await,
-        Cli::Search { query, limit } => cli::search(&query, limit).await,
+        Cli::Search {
+            query,
+            limit,
+            source,
+            exclude,
+        } => cli::search(&query, limit, source.as_deref(), exclude.as_deref()).await,
         Cli::List => cli::list().await,
         Cli::Add { source, install } => cli::add(&source, install).await,
         Cli::Remove { name } => cli::remove(&name).await,
