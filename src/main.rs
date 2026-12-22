@@ -8,6 +8,7 @@ mod merge;
 mod packs;
 mod recommend;
 mod sanitize;
+mod tui;
 
 use clap::{Parser, Subcommand};
 
@@ -103,6 +104,8 @@ enum Cli {
     Session,
     /// Interactive mode — create profiles, browse skills, manage everything with menus
     Interactive,
+    /// Launch the TUI dashboard
+    Tui,
     /// Activate a skill's config (MCP, settings, hooks) in a project
     Activate {
         /// Full skill name
@@ -187,6 +190,10 @@ async fn main() -> anyhow::Result<()> {
         Cli::Session => cli::session().await,
         Cli::Interactive => {
             interactive::run()?;
+            Ok(())
+        }
+        Cli::Tui => {
+            tui::run()?;
             Ok(())
         }
         Cli::Profile { action } => cli::profile(action).await,

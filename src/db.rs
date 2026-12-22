@@ -154,6 +154,15 @@ impl Database {
         rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
     }
 
+    pub fn list_lightweight(&self) -> Result<Vec<SkillRow>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, name, source_id, description, tags, triggers, source_url, NULL, quality_score, component_type, category, topics
+             FROM skills ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |row| Ok(skill_from_row(row)))?;
+        rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
+    }
+
     pub fn get_skill(&self, full_name: &str) -> Result<Option<SkillRow>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT full_name, name, source_id, description, tags, triggers, source_url, content, quality_score, component_type, category, topics
