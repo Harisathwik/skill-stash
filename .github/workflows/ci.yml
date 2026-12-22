@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
     tags: ["v*"]
   pull_request:
     branches: [master]
@@ -23,6 +23,8 @@ jobs:
 
   build:
     needs: test
+    # Only build binaries on master push or tags (not dev)
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       matrix:
         include:
