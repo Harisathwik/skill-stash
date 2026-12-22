@@ -61,11 +61,85 @@ pub fn is_installed_on_disk(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn interactive_actions(db: &Database, skills: &[crate::db::SkillRow]) -> anyhow::Result<()> {
+    use inquire::{Confirm, MultiSelect, Select, Text};
+
+    let names: Vec<String> = skills.iter().map(|s| s.full_name.clone()).collect();
+
+    let selected = MultiSelect::new("Select skills:", names)
+        .with_help_message("space to toggle, enter to confirm")
+        .prompt()?;
+
+    if selected.is_empty() {
+        return Ok(());
+    }
+
+    let actions = vec![
+        "Install to disk",
+        "Load content",
+        "Add to profile",
+        "Remove",
+        "Cancel",
+    ];
+    let action = Select::new("Action:", actions).prompt()?;
+
+    match action {
+        "Install to disk" => {
+            for name in &selected {
+                if let Ok(Some(skill)) = db.get_skill(name) {
+                    if let Some(content) = &skill.content {
+                        match write_skill_to_disk(&skill.name, content) {
+                            Ok(path) => println!("Installed {} -> {}", name, path.display()),
+                            Err(e) => eprintln!("Failed {}: {e}", name),
+                        }
+                    } else {
+                        eprintln!("{}: no content to install", name);
+                    }
+                }
+            }
+        }
+        "Load content" => {
+            for name in &selected {
+                if let Ok(Some(skill)) = db.get_skill(name) {
+                    if let Some(content) = skill.content {
+                        println!("--- {} ---", name);
+                        println!("{content}");
+                    } else {
+                        eprintln!("{}: no content", name);
+                    }
+                }
+            }
+        }
+        "Add to profile" => {
+            let profile = Text::new("Profile name:").prompt()?;
+            let _ = db.profile_create(&profile);
+            for name in &selected {
+                let _ = db.profile_add_skill(&profile, name);
+            }
+            println!("Added {} skills to profile '{profile}'", selected.len());
+        }
+        "Remove" => {
+            let confirm = Confirm::new(&format!("Remove {} skills?", selected.len()))
+                .with_default(false)
+                .prompt()?;
+            if confirm {
+                for name in &selected {
+                    let _ = db.remove_skill(name);
+                }
+                println!("Removed {} skills", selected.len());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 pub async fn search(
     query: &str,
     limit: usize,
     source: Option<&str>,
     exclude: Option<&str>,
+    interactive: bool,
 ) -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
 
@@ -110,10 +184,15 @@ pub async fn search(
             println!("  {} (shared: {shared})", s.full_name);
         }
     }
+
+    if interactive {
+        interactive_actions(&db, &results)?;
+    }
+
     Ok(())
 }
 
-pub async fn list() -> anyhow::Result<()> {
+pub async fn list(interactive: bool) -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
     let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
 
@@ -129,6 +208,11 @@ pub async fn list() -> anyhow::Result<()> {
             s.full_name, s.quality_score, s.description
         );
     }
+
+    if interactive {
+        interactive_actions(&db, &skills)?;
+    }
+
     Ok(())
 }
 

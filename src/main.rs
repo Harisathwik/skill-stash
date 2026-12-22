@@ -36,9 +36,16 @@ enum Cli {
         /// Exclude a source from results (e.g. "ui-skills")
         #[arg(short, long)]
         exclude: Option<String>,
+        /// Interactive mode — select results and take action
+        #[arg(short = 'i', long)]
+        interactive: bool,
     },
     /// List all skills in the collection
-    List,
+    List {
+        /// Interactive mode — select and take action
+        #[arg(short = 'i', long)]
+        interactive: bool,
+    },
     /// Add a skill from URL or name
     Add {
         /// URL or skill name
@@ -179,8 +186,18 @@ async fn main() -> anyhow::Result<()> {
             limit,
             source,
             exclude,
-        } => cli::search(&query, limit, source.as_deref(), exclude.as_deref()).await,
-        Cli::List => cli::list().await,
+            interactive,
+        } => {
+            cli::search(
+                &query,
+                limit,
+                source.as_deref(),
+                exclude.as_deref(),
+                interactive,
+            )
+            .await
+        }
+        Cli::List { interactive } => cli::list(interactive).await,
         Cli::Add { source, install } => cli::add(&source, install).await,
         Cli::Remove { name } => cli::remove(&name).await,
         Cli::Stats => cli::stats().await,
