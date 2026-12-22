@@ -114,6 +114,18 @@ enum Cli {
         #[arg(long, default_value_t = 50)]
         threshold: i32,
     },
+    /// Show version history for a skill
+    Versions {
+        /// Full skill name
+        name: String,
+    },
+    /// Rollback a skill to a previous version
+    Rollback {
+        /// Full skill name
+        name: String,
+        /// Version number to rollback to
+        version: i32,
+    },
     /// Generate embeddings for semantic search (requires Ollama)
     Reindex,
     /// Remove unused skills (no content, never loaded)
@@ -238,6 +250,8 @@ async fn main() -> anyhow::Result<()> {
             retry_failed,
         } => cli::update(name.as_deref(), dry_run, retry_failed).await,
         Cli::Scan { name, threshold } => cli::scan(&name, threshold).await,
+        Cli::Versions { name } => cli::versions(&name).await,
+        Cli::Rollback { name, version } => cli::rollback(&name, version).await,
         Cli::Reindex => cli::reindex().await,
         Cli::Prune { dry_run } => cli::prune(dry_run).await,
         Cli::Recommend { path } => cli::recommend(&path).await,

@@ -458,6 +458,34 @@ fn run_scan_on_content(name: &str, content: &str) {
     }
 }
 
+pub async fn versions(name: &str) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let versions = db.list_versions(name).map_err(|e| anyhow::anyhow!(e))?;
+    if versions.is_empty() {
+        println!("No version history for '{name}'.");
+        println!("Versions are saved when skills are updated.");
+        return Ok(());
+    }
+    println!("Version history for {name}:");
+    for (ver, hash, time) in &versions {
+        let short_hash = if hash.len() > 8 { &hash[..8] } else { hash };
+        println!("  v{ver}  {short_hash}  {time}");
+    }
+    Ok(())
+}
+
+pub async fn rollback(name: &str, version: i32) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    match db
+        .rollback_to_version(name, version)
+        .map_err(|e| anyhow::anyhow!(e))?
+    {
+        true => println!("Rolled back '{name}' to version {version}"),
+        false => eprintln!("Version {version} not found for '{name}'"),
+    }
+    Ok(())
+}
+
 pub async fn scan(name: &str, threshold: i32) -> anyhow::Result<()> {
     let check = std::process::Command::new("skillspector")
         .arg("--version")
