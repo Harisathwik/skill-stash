@@ -6,8 +6,8 @@ use crossterm::{
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout},
-    style::{Style, Stylize},
-    text::Line,
+    style::{Color, Style, Stylize},
+    text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame, Terminal,
 };
@@ -233,6 +233,20 @@ impl App {
     }
 }
 
+fn tui_install_icon(name: &str, db_content: Option<&str>) -> (&'static str, Color) {
+    if crate::cli::is_installed_on_disk(name) {
+        if crate::cli::has_update_available(name, db_content) {
+            ("▲", Color::Yellow) // update available
+        } else {
+            ("■", Color::Green) // installed, current
+        }
+    } else if db_content.is_some() {
+        ("□", Color::White) // available
+    } else {
+        ("·", Color::DarkGray) // stub
+    }
+}
+
 fn origin_label(s: &SkillRow) -> String {
     let url = match &s.source_url {
         Some(u) => u.as_str(),
@@ -325,8 +339,11 @@ fn draw(frame: &mut Frame, app: &mut App) {
         .iter()
         .map(|&idx| {
             let s = &app.skills[idx];
-            let flag = crate::cli::install_indicator(&s.name, s.content.as_deref());
-            ListItem::new(format!("[{flag}] {}", s.full_name))
+            let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+            ListItem::new(Line::from(vec![
+                Span::styled(icon, Style::default().fg(color)),
+                Span::raw(format!(" {}", s.full_name)),
+            ]))
         })
         .collect();
     let list = List::new(items)

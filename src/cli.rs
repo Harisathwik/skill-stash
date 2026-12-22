@@ -66,6 +66,26 @@ pub fn is_installed_on_disk(name: &str) -> bool {
 /// "I*" = installed on disk, DB has newer content
 /// "+ " = content in DB, not installed
 /// "- " = no content
+pub fn has_update_available(name: &str, db_content: Option<&str>) -> bool {
+    if !is_installed_on_disk(name) {
+        return false;
+    }
+    if let Some(db_c) = db_content {
+        if let Some(base) = directories::BaseDirs::new() {
+            let path = base
+                .home_dir()
+                .join(".claude")
+                .join("skills")
+                .join(name)
+                .join("SKILL.md");
+            if let Ok(disk) = std::fs::read_to_string(&path) {
+                return disk != db_c;
+            }
+        }
+    }
+    false
+}
+
 pub fn install_indicator(name: &str, db_content: Option<&str>) -> &'static str {
     if is_installed_on_disk(name) {
         if let Some(db_c) = db_content {
@@ -78,16 +98,16 @@ pub fn install_indicator(name: &str, db_content: Option<&str>) -> &'static str {
                     .join("SKILL.md");
                 if let Ok(disk) = std::fs::read_to_string(&path) {
                     if disk != db_c {
-                        return "I*";
+                        return "\x1b[33m▲\x1b[0m"; // yellow: update available
                     }
                 }
             }
         }
-        "I "
+        "\x1b[32m■\x1b[0m" // green: installed
     } else if db_content.is_some() {
-        "+ "
+        "□" // available
     } else {
-        "- "
+        "\x1b[90m·\x1b[0m" // dim: stub
     }
 }
 
