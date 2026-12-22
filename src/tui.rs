@@ -19,7 +19,7 @@ enum Mode {
     Action,
 }
 
-const ACTIONS: &[&str] = &["Install to disk", "Show content", "Remove", "Back"];
+// Actions are dynamic — see App::get_actions()
 
 struct App {
     db: Database,
@@ -79,6 +79,23 @@ impl App {
         });
     }
 
+    fn get_actions(&self) -> Vec<&'static str> {
+        let Some(skill) = self.selected_skill() else {
+            return vec!["Back"];
+        };
+        let installed = crate::cli::is_installed_on_disk(&skill.name);
+        if installed {
+            vec!["Uninstall (disk + collection)", "Show content", "Back"]
+        } else {
+            vec![
+                "Install to disk",
+                "Show content",
+                "Remove from collection",
+                "Back",
+            ]
+        }
+    }
+
     fn selected_skill(&self) -> Option<&SkillRow> {
         self.list_state
             .selected()
@@ -104,21 +121,31 @@ impl App {
     }
 
     fn execute_action(&mut self) {
+        let actions = self.get_actions();
         let Some(skill) = self.selected_skill() else {
+            self.mode = Mode::Normal;
+            self.action_idx = 0;
             return;
         };
         let full_name = skill.full_name.clone();
         let name = skill.name.clone();
         let has_content = skill.content.is_some();
+        let action = if self.action_idx < actions.len() {
+            actions[self.action_idx]
+        } else {
+            "Back"
+        };
 
-        match ACTIONS[self.action_idx] {
+        match action {
             "Install to disk" => {
                 if has_content {
                     if let Ok(Some(full)) = self.db.get_skill(&full_name) {
                         if let Some(c) = &full.content {
                             match crate::cli::write_skill_to_disk(&name, c) {
                                 Ok(p) => {
-                                    self.status_msg = Some(format!("Installed → {}", p.display()))
+                                    let _ =
+                                        self.db.mark_installed(&full_name, &p.to_string_lossy());
+                                    self.status_msg = Some(format!("Installed → {}", p.display()));
                                 }
                                 Err(e) => self.status_msg = Some(format!("Error: {e}")),
                             }
@@ -126,6 +153,25 @@ impl App {
                     }
                 } else {
                     self.status_msg = Some("No content to install".into());
+                }
+            }
+            "Uninstall (disk + collection)" => {
+                // Remove from disk
+                if let Some(base) = directories::BaseDirs::new() {
+                    let skill_dir = base.home_dir().join(".claude").join("skills").join(&name);
+                    if skill_dir.exists() {
+                        let _ = std::fs::remove_dir_all(&skill_dir);
+                    }
+                }
+                // Remove from DB
+                match self.db.remove_skill(&full_name) {
+                    Ok(true) => {
+                        self.status_msg =
+                            Some(format!("Uninstalled {full_name} (disk + collection)"));
+                        self.reload_skills();
+                    }
+                    Ok(false) => self.status_msg = Some("Not found".into()),
+                    Err(e) => self.status_msg = Some(format!("Error: {e}")),
                 }
             }
             "Show content" => {
@@ -139,9 +185,10 @@ impl App {
                     }
                 }
             }
-            "Remove" => match self.db.remove_skill(&full_name) {
+            "Remove from collection" => match self.db.remove_skill(&full_name) {
                 Ok(true) => {
-                    self.status_msg = Some(format!("Removed {full_name}"));
+                    self.status_msg =
+                        Some(format!("Removed {full_name} from collection (not on disk)"));
                     self.reload_skills();
                 }
                 Ok(false) => self.status_msg = Some("Not found".into()),
@@ -264,7 +311,8 @@ fn draw(frame: &mut Frame, app: &mut App) {
     let detail_lines: Vec<Line> = match app.mode {
         Mode::Action => {
             let mut lines = vec![Line::from("Select action:"), Line::from("")];
-            for (i, action) in ACTIONS.iter().enumerate() {
+            let actions = app.get_actions();
+            for (i, action) in actions.iter().enumerate() {
                 let prefix = if i == app.action_idx { "▸ " } else { "  " };
                 let style = if i == app.action_idx {
                     Style::default().reversed()
@@ -416,13 +464,15 @@ fn run_loop(
                         app.action_idx = 0;
                     }
                     KeyCode::Char('j') | KeyCode::Down => {
-                        app.action_idx = (app.action_idx + 1).min(ACTIONS.len() - 1);
+                        let len = app.get_actions().len();
+                        app.action_idx = (app.action_idx + 1).min(len - 1);
                     }
                     KeyCode::Char('k') | KeyCode::Up => {
                         app.action_idx = app.action_idx.saturating_sub(1);
                     }
                     KeyCode::Enter => {
-                        if ACTIONS[app.action_idx] == "Back" {
+                        let actions = app.get_actions();
+                        if actions.get(app.action_idx) == Some(&"Back") {
                             app.mode = Mode::Normal;
                             app.action_idx = 0;
                         } else {

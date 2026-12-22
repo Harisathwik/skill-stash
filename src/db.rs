@@ -69,6 +69,7 @@ impl Database {
     pub fn add_skill(&self, skill: &SkillRow) -> Result<(), DbError> {
         self.add_skill_no_rebuild(skill)?;
         self.rebuild_fts()?;
+        let _ = self.log_operation("add", &skill.full_name);
         Ok(())
     }
 
@@ -211,6 +212,7 @@ impl Database {
             "UPDATE skills SET installed = 1, install_path = ?2 WHERE full_name = ?1",
             params![full_name, path],
         )?;
+        let _ = self.log_operation("install", full_name);
         Ok(())
     }
 
@@ -220,6 +222,16 @@ impl Database {
             params![op_type, skill_name],
         )?;
         Ok(())
+    }
+
+    pub fn get_recent_ops(&self, limit: usize) -> Result<Vec<(String, String, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT op_type, skill_name, created_at FROM operation_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
     }
 
     pub fn usage_report(&self) -> Result<UsageReport, DbError> {
@@ -398,6 +410,7 @@ impl Database {
         )?;
         if deleted > 0 {
             self.rebuild_fts()?;
+            let _ = self.log_operation("remove", full_name);
         }
         Ok(deleted > 0)
     }
@@ -480,6 +493,7 @@ impl Database {
             "UPDATE skills SET content = ?1, content_hash = ?2, updated_at = datetime('now') WHERE full_name = ?3",
             params![content, hash, full_name],
         )?;
+        let _ = self.log_operation("update", full_name);
         Ok(())
     }
 

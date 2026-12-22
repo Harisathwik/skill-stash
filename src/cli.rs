@@ -553,8 +553,43 @@ pub async fn bug_report() -> anyhow::Result<()> {
     for issue in &h.issues {
         println!("  - {issue}");
     }
+    let ops = db.get_recent_ops(10).map_err(|e| anyhow::anyhow!(e))?;
+    if !ops.is_empty() {
+        println!("\nRecent operations:");
+        for (op, skill, time) in &ops {
+            println!("  {time}  {op:<10} {skill}");
+        }
+    }
+    println!("\nFull logs: skill-stash logs --export > logs.json");
     println!("\nPaste this into your bug report at:");
     println!("https://github.com/Harisathwik/skill-stash/issues/new?template=bug_report.yml");
+    Ok(())
+}
+
+pub async fn logs(limit: usize, export: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let ops = db.get_recent_ops(limit).map_err(|e| anyhow::anyhow!(e))?;
+
+    if export {
+        let json = serde_json::to_string_pretty(
+            &ops.iter()
+                .map(
+                    |(op, skill, time)| serde_json::json!({"op": op, "skill": skill, "time": time}),
+                )
+                .collect::<Vec<_>>(),
+        )?;
+        println!("{json}");
+    } else {
+        if ops.is_empty() {
+            println!("No operations logged yet.");
+            return Ok(());
+        }
+        println!("Recent operations ({}):", ops.len());
+        for (op, skill, time) in &ops {
+            println!("  {time}  {op:<10} {skill}");
+        }
+        println!("\nExport: skill-stash logs --export > logs.json");
+    }
     Ok(())
 }
 

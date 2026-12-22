@@ -74,6 +74,15 @@ enum Cli {
     },
     /// Run health check on the database
     Health,
+    /// Show recent operation logs
+    Logs {
+        /// Number of entries (default: 50)
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: usize,
+        /// Export as JSON for bug reports
+        #[arg(long)]
+        export: bool,
+    },
     /// Load a starter pack of curated skills
     LoadPack {
         /// Pack name (e.g. "security", "frontend") or "all"
@@ -204,6 +213,7 @@ async fn main() -> anyhow::Result<()> {
         Cli::Export { discovery } => cli::export(discovery).await,
         Cli::Import { file } => cli::import(&file).await,
         Cli::Health => cli::health().await,
+        Cli::Logs { limit, export } => cli::logs(limit, export).await,
         Cli::LoadPack { pack } => cli::load_pack(&pack).await,
         Cli::Usage => cli::usage().await,
         Cli::BugReport => cli::bug_report().await,
