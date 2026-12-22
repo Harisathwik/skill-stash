@@ -53,6 +53,9 @@ enum Cli {
         /// Also write SKILL.md to ~/.claude/skills/ for Skill tool access
         #[arg(long)]
         install: bool,
+        /// Run SkillSpector security scan after adding
+        #[arg(long)]
+        scan: bool,
     },
     /// Remove a skill by name
     Remove {
@@ -102,6 +105,14 @@ enum Cli {
         /// Retry previously failed fetches
         #[arg(long)]
         retry_failed: bool,
+    },
+    /// Scan a skill for security risks using SkillSpector
+    Scan {
+        /// Skill name to scan, or "all" for collection-wide scan
+        name: String,
+        /// Minimum safe score (default: 50)
+        #[arg(long, default_value_t = 50)]
+        threshold: i32,
     },
     /// Generate embeddings for semantic search (requires Ollama)
     Reindex,
@@ -207,7 +218,11 @@ async fn main() -> anyhow::Result<()> {
             .await
         }
         Cli::List { interactive } => cli::list(interactive).await,
-        Cli::Add { source, install } => cli::add(&source, install).await,
+        Cli::Add {
+            source,
+            install,
+            scan,
+        } => cli::add(&source, install, scan).await,
         Cli::Remove { name } => cli::remove(&name).await,
         Cli::Stats => cli::stats().await,
         Cli::Export { discovery } => cli::export(discovery).await,
@@ -222,6 +237,7 @@ async fn main() -> anyhow::Result<()> {
             dry_run,
             retry_failed,
         } => cli::update(name.as_deref(), dry_run, retry_failed).await,
+        Cli::Scan { name, threshold } => cli::scan(&name, threshold).await,
         Cli::Reindex => cli::reindex().await,
         Cli::Prune { dry_run } => cli::prune(dry_run).await,
         Cli::Recommend { path } => cli::recommend(&path).await,

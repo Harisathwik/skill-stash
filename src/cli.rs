@@ -284,7 +284,7 @@ pub async fn list(interactive: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn add(source: &str, install: bool) -> anyhow::Result<()> {
+pub async fn add(source: &str, install: bool, scan: bool) -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
 
     // Local SKILL.md file
@@ -332,6 +332,9 @@ pub async fn add(source: &str, install: bool) -> anyhow::Result<()> {
         } else {
             println!("Added {full_name} from file");
         }
+        if scan {
+            run_scan_on_content(&full_name, &content_clone);
+        }
         return Ok(());
     }
 
@@ -368,6 +371,9 @@ pub async fn add(source: &str, install: bool) -> anyhow::Result<()> {
                 } else {
                     println!("Added {full_name}");
                 }
+                if scan {
+                    run_scan_on_content(&full_name, &skill_content);
+                }
                 return Ok(());
             }
             Err(e) => {
@@ -402,6 +408,109 @@ pub async fn add(source: &str, install: bool) -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!(e))?;
 
     println!("Added {full_name}");
+    Ok(())
+}
+
+fn run_skillspector(content: &str) -> anyhow::Result<i32> {
+    let temp_dir = std::env::temp_dir();
+    let temp_file = temp_dir.join("ss-scan-skill.md");
+    std::fs::write(&temp_file, content)?;
+
+    let output = std::process::Command::new("skillspector")
+        .arg("scan")
+        .arg(&temp_file)
+        .output()?;
+
+    let _ = std::fs::remove_file(&temp_file);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let score = stdout
+        .lines()
+        .find_map(|line| {
+            let lower = line.to_lowercase();
+            if lower.contains("score") || lower.contains("risk") {
+                line.split_whitespace().find_map(|w| {
+                    w.trim_matches(|c: char| !c.is_ascii_digit())
+                        .parse::<i32>()
+                        .ok()
+                })
+            } else {
+                None
+            }
+        })
+        .unwrap_or(100);
+
+    Ok(score)
+}
+
+fn run_scan_on_content(name: &str, content: &str) {
+    match run_skillspector(content) {
+        Ok(score) => {
+            if score >= 50 {
+                println!("  Scan {name}: PASS ({score}/100)");
+            } else {
+                println!("  Scan {name}: FAIL ({score}/100 < 50) — review for security risks");
+            }
+        }
+        Err(_) => {
+            println!("  Scan: skipped (skillspector not installed — pip install skillspector)");
+        }
+    }
+}
+
+pub async fn scan(name: &str, threshold: i32) -> anyhow::Result<()> {
+    let check = std::process::Command::new("skillspector")
+        .arg("--version")
+        .output();
+
+    if check.is_err() || !check.unwrap().status.success() {
+        println!("SkillSpector not found.");
+        println!("Install: pip install skillspector");
+        println!("NVIDIA's Apache-2.0 static analyzer for AI agent skills.");
+        return Ok(());
+    }
+
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+
+    if name == "all" {
+        let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
+        let with_content: Vec<_> = skills.iter().filter(|s| s.content.is_some()).collect();
+        println!(
+            "Scanning {} skills (threshold: {threshold})...",
+            with_content.len()
+        );
+        let mut passed = 0;
+        let mut failed = 0;
+        for s in &with_content {
+            let score = run_skillspector(s.content.as_ref().unwrap())?;
+            if score >= threshold {
+                passed += 1;
+            } else {
+                println!("  FAIL {}: score {} < {threshold}", s.full_name, score);
+                failed += 1;
+            }
+        }
+        println!(
+            "\nResults: {passed} passed, {failed} failed out of {} scanned",
+            with_content.len()
+        );
+    } else {
+        let skill = db.get_skill(name).map_err(|e| anyhow::anyhow!(e))?;
+        match skill {
+            Some(s) if s.content.is_some() => {
+                let score = run_skillspector(s.content.as_ref().unwrap())?;
+                println!("SkillSpector scan: {name}");
+                println!("  Risk score: {score}/100");
+                if score >= threshold {
+                    println!("  Status: PASS (>= {threshold})");
+                } else {
+                    println!("  Status: FAIL (< {threshold})");
+                }
+            }
+            Some(_) => println!("Skill '{name}' has no content to scan."),
+            None => println!("Skill '{name}' not found."),
+        }
+    }
     Ok(())
 }
 
