@@ -85,7 +85,12 @@ impl App {
         };
         let installed = crate::cli::is_installed_on_disk(&skill.name);
         if installed {
-            vec!["Uninstall (disk + collection)", "Show content", "Back"]
+            vec![
+                "Uninstall from disk",
+                "Show content",
+                "Remove from collection",
+                "Back",
+            ]
         } else {
             vec![
                 "Install to disk",
@@ -187,23 +192,17 @@ impl App {
                     self.status_msg = Some("No content and no source URL to fetch from".into());
                 }
             }
-            "Uninstall (disk + collection)" => {
-                // Remove from disk
+            "Uninstall from disk" => {
                 if let Some(base) = directories::BaseDirs::new() {
                     let skill_dir = base.home_dir().join(".claude").join("skills").join(&name);
                     if skill_dir.exists() {
                         let _ = std::fs::remove_dir_all(&skill_dir);
-                    }
-                }
-                // Remove from DB
-                match self.db.remove_skill(&full_name) {
-                    Ok(true) => {
                         self.status_msg =
-                            Some(format!("Uninstalled {full_name} (disk + collection)"));
+                            Some("Uninstalled from disk (kept in collection)".into());
                         self.reload_skills();
+                    } else {
+                        self.status_msg = Some("Not installed on disk".into());
                     }
-                    Ok(false) => self.status_msg = Some("Not found".into()),
-                    Err(e) => self.status_msg = Some(format!("Error: {e}")),
                 }
             }
             "Show content" => {
