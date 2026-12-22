@@ -90,6 +90,9 @@ pub async fn fetch_skill(source: &str) -> anyhow::Result<FetchedSkill> {
 }
 
 fn to_raw_url(source: &str) -> anyhow::Result<String> {
+    if source.starts_with("https://raw.githubusercontent.com/") {
+        return Ok(source.to_string());
+    }
     if source.starts_with("https://github.com/") {
         // https://github.com/owner/repo/tree/branch/path → raw URL
         let rest = source.strip_prefix("https://github.com/").unwrap();
