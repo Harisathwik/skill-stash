@@ -29,12 +29,204 @@ pub fn write_skill_to_disk(name: &str, content: &str) -> anyhow::Result<std::pat
     Ok(skill_path)
 }
 
-pub async fn search(query: &str, limit: usize) -> anyhow::Result<()> {
+pub fn format_source_url(url: &str) -> String {
+    if url.contains("raw.githubusercontent.com") {
+        let parts: Vec<&str> = url.split('/').collect();
+        if parts.len() >= 5 {
+            return format!("{}/{}", parts[3], parts[4]);
+        }
+    }
+    if url.contains("github.com") {
+        let parts: Vec<&str> = url.split('/').collect();
+        if parts.len() >= 5 {
+            return format!("{}/{}", parts[3], parts[4]);
+        }
+    }
+    if url.starts_with("C:") || url.starts_with("/") || url.starts_with("D:") {
+        return "local".into();
+    }
+    url.to_string()
+}
+
+pub fn is_installed_on_disk(name: &str) -> bool {
+    directories::BaseDirs::new()
+        .map(|base| {
+            base.home_dir()
+                .join(".claude")
+                .join("skills")
+                .join(name)
+                .join("SKILL.md")
+                .exists()
+        })
+        .unwrap_or(false)
+}
+
+/// Three-state install indicator:
+/// "I " = installed on disk, up to date
+/// "I*" = installed on disk, DB has newer content
+/// "+ " = content in DB, not installed
+/// "- " = no content
+pub fn has_update_available(name: &str, db_content: Option<&str>) -> bool {
+    if !is_installed_on_disk(name) {
+        return false;
+    }
+    if let Some(db_c) = db_content {
+        if let Some(base) = directories::BaseDirs::new() {
+            let path = base
+                .home_dir()
+                .join(".claude")
+                .join("skills")
+                .join(name)
+                .join("SKILL.md");
+            if let Ok(disk) = std::fs::read_to_string(&path) {
+                return disk != db_c;
+            }
+        }
+    }
+    false
+}
+
+pub fn install_indicator(name: &str, db_content: Option<&str>) -> &'static str {
+    if is_installed_on_disk(name) {
+        if let Some(db_c) = db_content {
+            if let Some(base) = directories::BaseDirs::new() {
+                let path = base
+                    .home_dir()
+                    .join(".claude")
+                    .join("skills")
+                    .join(name)
+                    .join("SKILL.md");
+                if let Ok(disk) = std::fs::read_to_string(&path) {
+                    if disk != db_c {
+                        return "\x1b[33m▲\x1b[0m"; // yellow: update available
+                    }
+                }
+            }
+        }
+        "\x1b[32m■\x1b[0m" // green: installed
+    } else if db_content.is_some() {
+        "□" // available
+    } else {
+        "\x1b[90m·\x1b[0m" // dim: stub
+    }
+}
+
+fn interactive_actions(db: &Database, skills: &[crate::db::SkillRow]) -> anyhow::Result<()> {
+    use inquire::{Confirm, MultiSelect, Select, Text};
+
+    let names: Vec<String> = skills.iter().map(|s| s.full_name.clone()).collect();
+
+    let selected = MultiSelect::new("Select skills:", names)
+        .with_help_message("space to toggle, enter to confirm")
+        .prompt()?;
+
+    if selected.is_empty() {
+        return Ok(());
+    }
+
+    let actions = vec![
+        "Install to disk",
+        "Load content",
+        "Add to profile",
+        "Remove",
+        "Cancel",
+    ];
+    let action = Select::new("Action:", actions).prompt()?;
+
+    match action {
+        "Install to disk" => {
+            for name in &selected {
+                if let Ok(Some(mut skill)) = db.get_skill(name) {
+                    // Auto-fetch content if missing
+                    if skill.content.is_none() {
+                        if let Some(url) = &skill.source_url {
+                            if url.starts_with("https://") {
+                                eprintln!("Fetching content for {name}...");
+                                let rt = tokio::runtime::Handle::current();
+                                let fetched = tokio::task::block_in_place(|| {
+                                    rt.block_on(crate::fetch::fetch_skill(url))
+                                });
+                                match fetched {
+                                    Ok(f) => {
+                                        use sha2::{Digest, Sha256};
+                                        let mut h = Sha256::new();
+                                        h.update(f.content.as_bytes());
+                                        let hash = format!("{:x}", h.finalize());
+                                        let _ = db.update_skill_content(name, &f.content, &hash);
+                                        skill.content = Some(f.content);
+                                    }
+                                    Err(e) => eprintln!("  Fetch failed: {e}"),
+                                }
+                            }
+                        }
+                    }
+                    if let Some(content) = &skill.content {
+                        match write_skill_to_disk(&skill.name, content) {
+                            Ok(path) => {
+                                let _ = db.mark_installed(name, &path.to_string_lossy());
+                                println!("Installed {} -> {}", name, path.display());
+                            }
+                            Err(e) => eprintln!("Failed {}: {e}", name),
+                        }
+                    } else {
+                        eprintln!("{}: no content and no source URL to fetch from", name);
+                    }
+                }
+            }
+        }
+        "Load content" => {
+            for name in &selected {
+                if let Ok(Some(skill)) = db.get_skill(name) {
+                    if let Some(content) = skill.content {
+                        println!("--- {} ---", name);
+                        println!("{content}");
+                    } else {
+                        eprintln!("{}: no content", name);
+                    }
+                }
+            }
+        }
+        "Add to profile" => {
+            let profile = Text::new("Profile name:").prompt()?;
+            let _ = db.profile_create(&profile);
+            for name in &selected {
+                let _ = db.profile_add_skill(&profile, name);
+            }
+            println!("Added {} skills to profile '{profile}'", selected.len());
+        }
+        "Remove" => {
+            let confirm = Confirm::new(&format!("Remove {} skills?", selected.len()))
+                .with_default(false)
+                .prompt()?;
+            if confirm {
+                for name in &selected {
+                    let _ = db.remove_skill(name);
+                }
+                println!("Removed {} skills", selected.len());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub async fn search(
+    query: &str,
+    limit: usize,
+    source: Option<&str>,
+    exclude: Option<&str>,
+    interactive: bool,
+) -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
-    let query_emb = crate::embed::embed_text(query).await.ok();
-    let results = db
-        .hybrid_search(query, query_emb.as_deref(), limit)
-        .map_err(|e| anyhow::anyhow!(e))?;
+
+    let results = if source.is_some() || exclude.is_some() {
+        db.search_filtered(query, limit, source, exclude)
+            .map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        let query_emb = crate::embed::embed_text(query).await.ok();
+        db.hybrid_search(query, query_emb.as_deref(), limit)
+            .map_err(|e| anyhow::anyhow!(e))?
+    };
 
     if results.is_empty() {
         eprintln!("No skills match '{query}'.");
@@ -42,13 +234,13 @@ pub async fn search(query: &str, limit: usize) -> anyhow::Result<()> {
     }
 
     for s in &results {
-        let content_flag = if s.content.is_some() { "+" } else { "-" };
-        println!("[{content_flag}] {:<40} {}", s.full_name, s.description);
+        let indicator = install_indicator(&s.name, s.content.as_deref());
+        println!("[{indicator}] {:<40} {}", s.full_name, s.description);
         if let Some(tags) = &s.tags {
             println!("    tags: {tags}");
         }
         if let Some(url) = &s.source_url {
-            println!("    source: {url}");
+            println!("    origin: {}", format_source_url(url));
         }
     }
 
@@ -60,10 +252,15 @@ pub async fn search(query: &str, limit: usize) -> anyhow::Result<()> {
             println!("  {} (shared: {shared})", s.full_name);
         }
     }
+
+    if interactive {
+        interactive_actions(&db, &results)?;
+    }
+
     Ok(())
 }
 
-pub async fn list() -> anyhow::Result<()> {
+pub async fn list(interactive: bool) -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
     let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
 
@@ -79,6 +276,11 @@ pub async fn list() -> anyhow::Result<()> {
             s.full_name, s.quality_score, s.description
         );
     }
+
+    if interactive {
+        interactive_actions(&db, &skills)?;
+    }
+
     Ok(())
 }
 
@@ -419,8 +621,43 @@ pub async fn bug_report() -> anyhow::Result<()> {
     for issue in &h.issues {
         println!("  - {issue}");
     }
+    let ops = db.get_recent_ops(10).map_err(|e| anyhow::anyhow!(e))?;
+    if !ops.is_empty() {
+        println!("\nRecent operations:");
+        for (op, skill, time) in &ops {
+            println!("  {time}  {op:<10} {skill}");
+        }
+    }
+    println!("\nFull logs: skill-stash logs --export > logs.json");
     println!("\nPaste this into your bug report at:");
     println!("https://github.com/Harisathwik/skill-stash/issues/new?template=bug_report.yml");
+    Ok(())
+}
+
+pub async fn logs(limit: usize, export: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let ops = db.get_recent_ops(limit).map_err(|e| anyhow::anyhow!(e))?;
+
+    if export {
+        let json = serde_json::to_string_pretty(
+            &ops.iter()
+                .map(
+                    |(op, skill, time)| serde_json::json!({"op": op, "skill": skill, "time": time}),
+                )
+                .collect::<Vec<_>>(),
+        )?;
+        println!("{json}");
+    } else {
+        if ops.is_empty() {
+            println!("No operations logged yet.");
+            return Ok(());
+        }
+        println!("Recent operations ({}):", ops.len());
+        for (op, skill, time) in &ops {
+            println!("  {time}  {op:<10} {skill}");
+        }
+        println!("\nExport: skill-stash logs --export > logs.json");
+    }
     Ok(())
 }
 

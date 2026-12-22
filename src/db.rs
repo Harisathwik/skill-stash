@@ -69,6 +69,7 @@ impl Database {
     pub fn add_skill(&self, skill: &SkillRow) -> Result<(), DbError> {
         self.add_skill_no_rebuild(skill)?;
         self.rebuild_fts()?;
+        let _ = self.log_operation("add", &skill.full_name);
         Ok(())
     }
 
@@ -154,6 +155,38 @@ impl Database {
         rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
     }
 
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        source: Option<&str>,
+        exclude: Option<&str>,
+    ) -> Result<Vec<SkillRow>, DbError> {
+        let all = self.search(query, limit * 3)?;
+        let filtered: Vec<SkillRow> = all
+            .into_iter()
+            .filter(|s| match source {
+                Some(src) => s.source_id == src,
+                None => true,
+            })
+            .filter(|s| match exclude {
+                Some(exc) => s.source_id != exc,
+                None => true,
+            })
+            .take(limit)
+            .collect();
+        Ok(filtered)
+    }
+
+    pub fn list_lightweight(&self) -> Result<Vec<SkillRow>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT full_name, name, source_id, description, tags, triggers, source_url, NULL, quality_score, component_type, category, topics
+             FROM skills ORDER BY name",
+        )?;
+        let rows = stmt.query_map([], |row| Ok(skill_from_row(row)))?;
+        rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
+    }
+
     pub fn get_skill(&self, full_name: &str) -> Result<Option<SkillRow>, DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT full_name, name, source_id, description, tags, triggers, source_url, content, quality_score, component_type, category, topics
@@ -179,6 +212,7 @@ impl Database {
             "UPDATE skills SET installed = 1, install_path = ?2 WHERE full_name = ?1",
             params![full_name, path],
         )?;
+        let _ = self.log_operation("install", full_name);
         Ok(())
     }
 
@@ -188,6 +222,16 @@ impl Database {
             params![op_type, skill_name],
         )?;
         Ok(())
+    }
+
+    pub fn get_recent_ops(&self, limit: usize) -> Result<Vec<(String, String, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT op_type, skill_name, created_at FROM operation_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<SqlResult<Vec<_>>>()?;
+        Ok(rows)
     }
 
     pub fn usage_report(&self) -> Result<UsageReport, DbError> {
@@ -366,6 +410,7 @@ impl Database {
         )?;
         if deleted > 0 {
             self.rebuild_fts()?;
+            let _ = self.log_operation("remove", full_name);
         }
         Ok(deleted > 0)
     }
@@ -448,6 +493,7 @@ impl Database {
             "UPDATE skills SET content = ?1, content_hash = ?2, updated_at = datetime('now') WHERE full_name = ?3",
             params![content, hash, full_name],
         )?;
+        let _ = self.log_operation("update", full_name);
         Ok(())
     }
 

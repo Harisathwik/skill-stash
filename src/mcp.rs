@@ -27,6 +27,12 @@ pub struct SearchParams {
     /// Maximum number of results (default: 5)
     #[serde(default = "default_limit")]
     limit: usize,
+    /// Filter results to this source only (e.g. "ecc", "claude-skills")
+    #[serde(default)]
+    source: Option<String>,
+    /// Exclude results from this source (e.g. "ui-skills")
+    #[serde(default)]
+    exclude: Option<String>,
 }
 
 fn default_limit() -> usize {
@@ -116,12 +122,17 @@ impl SkillStashServer {
         }
         let db = self.db();
         let _ = db.log_operation("search", &p.query);
-        // Try semantic embedding; fall back to BM25-only if Ollama unavailable
-        let query_emb = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(crate::embed::embed_text(&p.query))
-        })
-        .ok();
-        match db.hybrid_search(&p.query, query_emb.as_deref(), p.limit) {
+        let use_filter = p.source.is_some() || p.exclude.is_some();
+        let search_result = if use_filter {
+            db.search_filtered(&p.query, p.limit, p.source.as_deref(), p.exclude.as_deref())
+        } else {
+            let query_emb = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(crate::embed::embed_text(&p.query))
+            })
+            .ok();
+            db.hybrid_search(&p.query, query_emb.as_deref(), p.limit)
+        };
+        match search_result {
             Ok(results) => {
                 let result_names: Vec<&str> =
                     results.iter().map(|s| s.full_name.as_str()).collect();

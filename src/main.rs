@@ -8,6 +8,7 @@ mod merge;
 mod packs;
 mod recommend;
 mod sanitize;
+mod tui;
 
 use clap::{Parser, Subcommand};
 
@@ -29,9 +30,22 @@ enum Cli {
         /// Maximum results
         #[arg(short = 'n', long, default_value_t = 5)]
         limit: usize,
+        /// Filter by source (e.g. "ecc", "claude-skills")
+        #[arg(short, long)]
+        source: Option<String>,
+        /// Exclude a source from results (e.g. "ui-skills")
+        #[arg(short, long)]
+        exclude: Option<String>,
+        /// Interactive mode — select results and take action
+        #[arg(short = 'i', long)]
+        interactive: bool,
     },
     /// List all skills in the collection
-    List,
+    List {
+        /// Interactive mode — select and take action
+        #[arg(short = 'i', long)]
+        interactive: bool,
+    },
     /// Add a skill from URL or name
     Add {
         /// URL or skill name
@@ -60,6 +74,15 @@ enum Cli {
     },
     /// Run health check on the database
     Health,
+    /// Show recent operation logs
+    Logs {
+        /// Number of entries (default: 50)
+        #[arg(short = 'n', long, default_value_t = 50)]
+        limit: usize,
+        /// Export as JSON for bug reports
+        #[arg(long)]
+        export: bool,
+    },
     /// Load a starter pack of curated skills
     LoadPack {
         /// Pack name (e.g. "security", "frontend") or "all"
@@ -103,6 +126,8 @@ enum Cli {
     Session,
     /// Interactive mode — create profiles, browse skills, manage everything with menus
     Interactive,
+    /// Launch the TUI dashboard
+    Tui,
     /// Activate a skill's config (MCP, settings, hooks) in a project
     Activate {
         /// Full skill name
@@ -165,14 +190,30 @@ async fn main() -> anyhow::Result<()> {
     match cli {
         Cli::Setup => cli::setup().await,
         Cli::Serve => mcp::serve().await,
-        Cli::Search { query, limit } => cli::search(&query, limit).await,
-        Cli::List => cli::list().await,
+        Cli::Search {
+            query,
+            limit,
+            source,
+            exclude,
+            interactive,
+        } => {
+            cli::search(
+                &query,
+                limit,
+                source.as_deref(),
+                exclude.as_deref(),
+                interactive,
+            )
+            .await
+        }
+        Cli::List { interactive } => cli::list(interactive).await,
         Cli::Add { source, install } => cli::add(&source, install).await,
         Cli::Remove { name } => cli::remove(&name).await,
         Cli::Stats => cli::stats().await,
         Cli::Export { discovery } => cli::export(discovery).await,
         Cli::Import { file } => cli::import(&file).await,
         Cli::Health => cli::health().await,
+        Cli::Logs { limit, export } => cli::logs(limit, export).await,
         Cli::LoadPack { pack } => cli::load_pack(&pack).await,
         Cli::Usage => cli::usage().await,
         Cli::BugReport => cli::bug_report().await,
@@ -187,6 +228,10 @@ async fn main() -> anyhow::Result<()> {
         Cli::Session => cli::session().await,
         Cli::Interactive => {
             interactive::run()?;
+            Ok(())
+        }
+        Cli::Tui => {
+            tui::run()?;
             Ok(())
         }
         Cli::Profile { action } => cli::profile(action).await,
