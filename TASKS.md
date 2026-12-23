@@ -16,14 +16,14 @@
 - [x] Basic tests: db operations, search ranking, MCP tool responses
 - [x] Compile-test: install Rust, `cargo build`, fix any issues
 
-## Phase 2: Full lifecycle (v0.5 — 2 more weeks)
+## Phase 2: Full lifecycle (v0.5 — 2 more weeks) ✓
 - [x] install_skill: download from GitHub URL/shorthand, extract frontmatter, add to DB
 - [x] remove_skill: remove from collection + cascade caches (DB + MCP + CLI)
 - [x] Metadata extractor: frontmatter parser for SKILL.md (GitHub API deferred to Phase 3)
-- [ ] Profiles: junction table, set_profile MCP tool, `profile` CLI subcommand (deferred)
+- [x] Profiles: junction table, `profile` CLI subcommand (list/show/add/remove/use/active)
 - [x] Quality scorer: 0-100 based on structure, description, triggers (auto-scored on add)
 - [x] Sanitizer: strip prompt injection patterns on load (system tags, role injection, ignore-instructions)
-- [ ] update_skills: parallel check + download, non-blocking (deferred)
+- [x] update_skills: `update` CLI — re-fetches source_url, SHA-256 hash comparison, --dry-run, --retry-failed
 - [ ] sync_project: project cache read/write (deferred)
 - [x] collection_stats: MCP tool + `stats` CLI subcommand (done in Phase 1)
 
@@ -59,9 +59,14 @@
 - [x] Config merge on activate/deactivate (merge.rs — MCP per-server, settings set-union, hooks append)
 - [x] Component types: `component_type TEXT` column (default "skill"), auto-detected
 - [x] Category taxonomy: `category TEXT` column, `auto_categorize()` — 9 categories (security/ai/dev/ops/data/quality/meta/creative)
+### 5e. Security audit CLI ✓ (from skillshare competitive analysis)
+- [x] `audit` command: run sanitizer in report mode (read-only, no changes)
+- [x] Severity classification: HIGH (system/role/tool injection), MEDIUM (override/obfuscation), LOW (repetition/base64)
+- [x] Single skill or collection-wide audit
+- [x] SkillSpector `scan` command for external risk scoring
 ### 5c. Launch
 - [ ] Flip repo public
-- [ ] Install script: curl/irm pattern (like uv)
+- [x] Install script: curl/irm pattern (scripts/install.sh + scripts/install.ps1)
 - [ ] Announce: Reddit r/ClaudeAI, HN Show, X thread, Claude Community Discord
 - [ ] Publish to crates.io (`cargo install skill-stash`) — after feedback stabilises API
 - [ ] Landing page at skills.rednodestudio.in (static, Cloudflare Pages)
@@ -73,15 +78,16 @@
 - [ ] Deprecation detection: warn on deprecated skills
 - [ ] Conflict detection: warn when two loaded skills overlap
 - [ ] Storage quota: track disk usage, configurable limit
-- [ ] Project .skill-stash.json: VS Code-style recommendations
+- [x] Project .skill-stash.json: `init` reads declarations, `init --generate` creates from activated
 - [ ] "Used together" recommendations
 - [ ] Migration from skills-manager/grimoire
-- [ ] Skill versioning + rollback
+- [x] Skill versioning + rollback — skill_versions table, `versions` + `rollback` CLI commands
 - [ ] Shareable URL/snippet export
-- [ ] Ratatui TUI dashboard — Phase 1 UI. Terminal-native, works over SSH to Atlas, Inkwell aesthetic. Mature ecosystem (11K stars).
+- [x] Ratatui TUI dashboard — `skill-stash tui` command, collection browser
 - [ ] CPUI native GUI (Phase 2, after TUI) — CPU-only Rust GUI, no GPU needed, runs on Atlas ARM64. 120+ widgets, accessibility, immediate-mode like Ratatui. DEEIX-AI/cpui (2.3K stars, Apache-2.0). Reference: Winc editor (4.2K stars) proves it handles complex UI. Replaces GPUI in the roadmap — GPUI dropped (needs GPU, won't run on Atlas).
 - [ ] Auto-generate SKILL.md on `skill-stash add` — extract triggers, usage, description from README/docs. Inspired by CLI-Anything's auto-gen pattern
 - [ ] Starter pack: desktop app skills — curate Blender/GIMP/etc CLI wrappers as SS skills for users who automate desktop apps
+- [x] Git-backed cross-machine sync: `sync <path>` imports SKILL.md files, `sync --export <path>` dumps as files
 
 ## Learned from claude-code-templates (CCT) deep read — 2026-12-12
 
@@ -140,3 +146,29 @@
 - [x] `extract-taste@github` — extracts design taste (palette, fonts, type scale, signature moment) from any visual reference (URL, image, video, HTML). Outputs coded CSS tokens. Use for per-project design identity.
 
 [claude-code/claude-opus-4-6 · 2026-12-19]
+
+## Learned from skillshare (runkids/skillshare) competitive analysis — 2026-12-23
+
+**skillshare** (3.8K stars, Go, MIT) is a direct SS competitor — file-based skill sync across AI CLIs (CC, Codex, Pi, OpenCode). Different architecture: dotfiles-style sync vs SS's MCP-native database. Don't adopt (memory rule). Study these patterns:
+
+### Worth stealing
+
+1. **Git-backed cross-machine sync** — skillshare versions skills in a git repo. `git push` from laptop, `git pull` on Atlas, `skillshare sync` applies. SS currently has `export`/`import` JSON but no git-native workflow.
+   - **Impl:** Add `skill-stash sync --repo <path>` that reads a git repo of SKILL.md files and upserts into the DB. Reverse: `skill-stash sync --export <path>` dumps skills as SKILL.md files in a git-ready directory.
+   - **Priority:** LOW — single-machine user for now. Becomes HIGH when Atlas needs skills.
+
+2. **Per-project skill declarations** — skillshare uses `.skillshare/` in project repos to declare which skills that project needs. Teammates clone → `skillshare sync` → all skills installed.
+   - **SS equivalent:** `.skill-stash.json` (already in backlog). Contains `{"skills": ["react-patterns@vercel", "kotlin-compose@github"]}`. On `skill-stash init`, reads the file and ensures all listed skills are in the DB.
+   - **Priority:** LOW — solo dev. Becomes MEDIUM when SS goes public and teams adopt.
+
+3. **Security audit TUI** — skillshare has a visual audit screen showing flagged metadata, injection patterns, permission scope per skill. SS sanitizes on `load` but doesn't report findings visually.
+   - **Impl:** Add `skill-stash audit [name]` that runs the sanitizer in report mode (don't strip, just flag). Output: table of findings per skill with severity.
+   - **Priority:** MEDIUM — useful for evaluating new skills from GitHub before loading.
+
+### Not worth stealing (SS does it differently or better)
+
+- **Multi-tool sync targets** — SS doesn't sync files; it serves via MCP. Any MCP client (CC, Codex, omp) can connect. Sync is unnecessary when the DB is the source.
+- **Desktop app (Tauri)** — SS has CPUI on the roadmap (Phase 2 UI). Tauri = webview; CPUI = native CPU-rendered. Different bet, SS's is lighter.
+- **File-based storage** — skillshare stores skills as files on disk. SS stores in SQLite with FTS5 search. SS's approach is architecturally better for search, scoring, and agent-driven discovery. Files don't have indexes.
+
+[claude-code/claude-opus-4-6 · 2026-12-23]

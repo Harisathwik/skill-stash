@@ -1118,6 +1118,352 @@ pub async fn deactivate(name: &str, dir: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn audit(name: &str, verbose: bool) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+
+    let skills_to_audit: Vec<crate::db::SkillRow> = if name == "all" {
+        db.list_all().map_err(|e| anyhow::anyhow!(e))?
+    } else {
+        match db.get_skill(name).map_err(|e| anyhow::anyhow!(e))? {
+            Some(s) => vec![s],
+            None => {
+                println!("Skill '{name}' not found.");
+                return Ok(());
+            }
+        }
+    };
+
+    let with_content: Vec<_> = skills_to_audit
+        .iter()
+        .filter(|s| s.content.is_some())
+        .collect();
+
+    if with_content.is_empty() {
+        println!("No skills with content to audit.");
+        return Ok(());
+    }
+
+    println!(
+        "Auditing {} skill{} with built-in sanitizer...\n",
+        with_content.len(),
+        if with_content.len() == 1 { "" } else { "s" }
+    );
+
+    let mut flagged = 0;
+    let mut clean = 0;
+    let mut total_findings = 0;
+
+    for skill in &with_content {
+        let content = skill.content.as_ref().unwrap();
+        let (_, warnings) = crate::sanitize::sanitize_skill_content(content);
+
+        if warnings.is_empty() {
+            clean += 1;
+            if verbose {
+                println!("  CLEAN  {}", skill.full_name);
+            }
+        } else {
+            flagged += 1;
+            total_findings += warnings.len();
+            let severity = classify_severity(&warnings);
+            println!("  {:6} {}  ({} finding{})", severity, skill.full_name, warnings.len(), if warnings.len() == 1 { "" } else { "s" });
+            for w in &warnings {
+                println!("         - {w}");
+            }
+        }
+    }
+
+    println!(
+        "\nAudit complete: {} flagged, {} clean ({} total, {} findings)",
+        flagged, clean, with_content.len(), total_findings
+    );
+    if flagged > 0 {
+        println!("Flagged skills have content that would be stripped on load.");
+        println!("Run `skill-stash scan <name>` for SkillSpector risk scoring.");
+    }
+    Ok(())
+}
+
+fn classify_severity(warnings: &[String]) -> &'static str {
+    let high_patterns = [
+        "system-reminder",
+        "<system>",
+        "role injection",
+        "instruction override",
+        "ChatML",
+        "function_calls",
+        "tool_call",
+        "tool_use",
+    ];
+    let medium_patterns = [
+        "IMPORTANT",
+        "CRITICAL",
+        "Llama",
+        "<<SYS>>",
+        "zero-width",
+    ];
+
+    for w in warnings {
+        let lower = w.to_lowercase();
+        if high_patterns.iter().any(|p| lower.contains(&p.to_lowercase())) {
+            return "\x1b[31mHIGH\x1b[0m";
+        }
+    }
+    for w in warnings {
+        let lower = w.to_lowercase();
+        if medium_patterns.iter().any(|p| lower.contains(&p.to_lowercase())) {
+            return "\x1b[33mMEDIUM\x1b[0m";
+        }
+    }
+    "\x1b[36mLOW\x1b[0m"
+}
+
+pub async fn sync(path: &str, export: bool, source_filter: Option<&str>) -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let dir = std::path::Path::new(path);
+
+    if export {
+        // Export: dump skills as individual SKILL.md files
+        std::fs::create_dir_all(dir)?;
+        let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
+        let filtered: Vec<_> = skills
+            .into_iter()
+            .filter(|s| s.content.is_some())
+            .filter(|s| match source_filter {
+                Some(src) => s.source_id == src,
+                None => true,
+            })
+            .collect();
+
+        if filtered.is_empty() {
+            println!("No skills with content to export.");
+            return Ok(());
+        }
+
+        let mut exported = 0;
+        for skill in &filtered {
+            let content = skill.content.as_ref().unwrap();
+            // Group by source: <dir>/<source>/<name>/SKILL.md
+            let source_dir = dir.join(&skill.source_id);
+            let skill_dir = source_dir.join(&skill.name);
+            std::fs::create_dir_all(&skill_dir)?;
+            let skill_path = skill_dir.join("SKILL.md");
+
+            // Write with frontmatter if not already present
+            let output = if content.starts_with("---") {
+                content.clone()
+            } else {
+                format!(
+                    "---\nname: {}\ndescription: {}\n---\n\n{}",
+                    skill.name,
+                    skill.description.replace('\n', " "),
+                    content
+                )
+            };
+            std::fs::write(&skill_path, output)?;
+            exported += 1;
+        }
+        println!("Exported {exported} skills to {}", dir.display());
+        println!("Git-ready: cd {} && git init && git add -A && git commit -m 'skill sync'", dir.display());
+    } else {
+        // Import: read SKILL.md files from directory, upsert into DB
+        if !dir.exists() {
+            anyhow::bail!("Directory does not exist: {}", dir.display());
+        }
+
+        let files = collect_skill_files(dir);
+        if files.is_empty() {
+            println!("No SKILL.md files found in {}", dir.display());
+            return Ok(());
+        }
+
+        let mut imported = 0;
+        let mut skipped = 0;
+        for skill_path in &files {
+            let content = match std::fs::read_to_string(skill_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("  skip {}: {e}", skill_path.display());
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let fm = crate::fetch::parse_frontmatter(&content);
+            let file_name = skill_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            let name = fm.name.unwrap_or_else(|| file_name.to_string());
+
+            let source = skill_path
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("sync");
+
+            if let Some(filter) = source_filter {
+                if source != filter {
+                    continue;
+                }
+            }
+
+            let full_name = format!("{name}@{source}");
+            let description = fm
+                .description
+                .unwrap_or_else(|| format!("Synced from {}", skill_path.display()));
+
+            let skill = crate::db::SkillRow {
+                full_name: full_name.clone(),
+                name: name.clone(),
+                source_id: source.to_string(),
+                description,
+                tags: crate::fetch::auto_tag(&name, ""),
+                triggers: fm.triggers.or_else(|| crate::fetch::auto_extract_triggers("")),
+                source_url: Some(skill_path.to_string_lossy().to_string()),
+                content: Some(content),
+                quality_score: 0,
+                component_type: "skill".into(),
+                category: None,
+                topics: None,
+            };
+            match db.add_skill(&skill) {
+                Ok(_) => {
+                    println!("  synced: {full_name}");
+                    imported += 1;
+                }
+                Err(e) => {
+                    eprintln!("  error: {full_name}: {e}");
+                    skipped += 1;
+                }
+            }
+        }
+        println!(
+            "\nSync complete: {imported} imported, {skipped} skipped from {}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+fn collect_skill_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut result = Vec::new();
+    collect_skill_files_inner(dir, &mut result);
+    result
+}
+
+fn collect_skill_files_inner(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let skill_md = path.join("SKILL.md");
+            if skill_md.exists() {
+                out.push(skill_md);
+            }
+            collect_skill_files_inner(&path, out);
+        }
+    }
+}
+
+pub async fn init(dir: &str, generate: bool) -> anyhow::Result<()> {
+    let target = std::path::Path::new(dir);
+    let config_path = target.join(".skill-stash.json");
+
+    if generate {
+        // Generate .skill-stash.json from activated skills
+        let activated = crate::merge::list_activated(target).map_err(|e| anyhow::anyhow!(e))?;
+        if activated.is_empty() {
+            println!("No activated skills in {}. Activate some first:", target.display());
+            println!("  skill-stash activate <name> --dir {dir}");
+            return Ok(());
+        }
+        let manifest = serde_json::json!({
+            "skills": activated,
+        });
+        let json = serde_json::to_string_pretty(&manifest)?;
+        std::fs::write(&config_path, &json)?;
+        println!("Generated {} ({} skills)", config_path.display(), activated.len());
+        for name in &activated {
+            println!("  - {name}");
+        }
+        return Ok(());
+    }
+
+    // Read .skill-stash.json and ensure all skills are in the DB
+    if !config_path.exists() {
+        println!("No .skill-stash.json found in {}", target.display());
+        println!("Create one: skill-stash init --generate --dir {dir}");
+        println!("Or manually: {{\"skills\": [\"react-patterns@ecc\", ...]}}");
+        return Ok(());
+    }
+
+    let content = std::fs::read_to_string(&config_path)?;
+    let manifest: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| anyhow::anyhow!("Invalid .skill-stash.json: {e}"))?;
+
+    let skills = manifest
+        .get("skills")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow::anyhow!(".skill-stash.json missing 'skills' array"))?;
+
+    if skills.is_empty() {
+        println!("No skills declared in .skill-stash.json");
+        return Ok(());
+    }
+
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let mut found = 0;
+    let mut missing = 0;
+    let mut activated = 0;
+
+    println!("Initializing from {} ({} skills declared)", config_path.display(), skills.len());
+    for skill_val in skills {
+        let Some(skill_name) = skill_val.as_str() else {
+            continue;
+        };
+        match db.get_skill(skill_name).map_err(|e| anyhow::anyhow!(e))? {
+            Some(s) => {
+                found += 1;
+                // Auto-activate if not already
+                let already = crate::merge::list_activated(target)
+                    .map(|a| a.contains(&skill_name.to_string()))
+                    .unwrap_or(false);
+                if !already {
+                    if let Some(content) = &s.content {
+                        match crate::merge::activate_skill(skill_name, content, target) {
+                            Ok(_) => {
+                                activated += 1;
+                                println!("  activated: {skill_name}");
+                            }
+                            Err(e) => eprintln!("  activate error: {skill_name}: {e}"),
+                        }
+                    } else {
+                        println!("  found (no content): {skill_name}");
+                    }
+                } else {
+                    println!("  ok: {skill_name}");
+                }
+            }
+            None => {
+                missing += 1;
+                eprintln!("  missing: {skill_name} — not in collection, run: skill-stash add {skill_name}");
+            }
+        }
+    }
+
+    println!(
+        "\nInit complete: {found} found, {activated} activated, {missing} missing",
+    );
+    if missing > 0 {
+        println!("Add missing skills, then re-run: skill-stash init --dir {dir}");
+    }
+    Ok(())
+}
+
 pub async fn activated(dir: Option<&str>) -> anyhow::Result<()> {
     let target = dir
         .map(std::path::PathBuf::from)

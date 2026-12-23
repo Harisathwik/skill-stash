@@ -126,6 +126,15 @@ enum Cli {
         /// Version number to rollback to
         version: i32,
     },
+    /// Audit skills for prompt injection patterns (report only, no changes)
+    Audit {
+        /// Skill name, or "all" for entire collection
+        #[arg(default_value = "all")]
+        name: String,
+        /// Show clean skills too (default: only flagged)
+        #[arg(long)]
+        verbose: bool,
+    },
     /// Generate embeddings for semantic search (requires Ollama)
     Reindex,
     /// Remove unused skills (no content, never loaded)
@@ -151,6 +160,26 @@ enum Cli {
     Interactive,
     /// Launch the TUI dashboard
     Tui,
+    /// Sync skills with a git-ready directory of SKILL.md files
+    Sync {
+        /// Directory path to sync with
+        path: String,
+        /// Export skills TO the directory (default: import FROM it)
+        #[arg(long)]
+        export: bool,
+        /// Only sync skills matching this source (e.g. "ecc", "github")
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Install skills declared in .skill-stash.json (like npm install)
+    Init {
+        /// Project directory (default: current)
+        #[arg(default_value = ".")]
+        dir: String,
+        /// Generate a .skill-stash.json from currently activated skills
+        #[arg(long)]
+        generate: bool,
+    },
     /// Activate a skill's config (MCP, settings, hooks) in a project
     Activate {
         /// Full skill name
@@ -252,8 +281,15 @@ async fn main() -> anyhow::Result<()> {
         Cli::Scan { name, threshold } => cli::scan(&name, threshold).await,
         Cli::Versions { name } => cli::versions(&name).await,
         Cli::Rollback { name, version } => cli::rollback(&name, version).await,
+        Cli::Audit { name, verbose } => cli::audit(&name, verbose).await,
         Cli::Reindex => cli::reindex().await,
         Cli::Prune { dry_run } => cli::prune(dry_run).await,
+        Cli::Sync {
+            path,
+            export,
+            source,
+        } => cli::sync(&path, export, source.as_deref()).await,
+        Cli::Init { dir, generate } => cli::init(&dir, generate).await,
         Cli::Recommend { path } => cli::recommend(&path).await,
         Cli::Session => cli::session().await,
         Cli::Interactive => {

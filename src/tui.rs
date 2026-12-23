@@ -1,25 +1,94 @@
 use crate::db::{Database, SkillRow};
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     ExecutableCommand,
 };
 use ratatui::{
-    layout::{Constraint, Direction, Layout},
-    style::{Color, Style, Stylize},
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{
+        Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap,
+    },
     Frame, Terminal,
 };
 use std::io::stdout;
+
+// ── Tabs ──────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    All,
+    Installed,
+    Categories,
+    Audit,
+    Stats,
+}
+
+const TABS: [Tab; 5] = [Tab::All, Tab::Installed, Tab::Categories, Tab::Audit, Tab::Stats];
+
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Tab::All => "All",
+            Tab::Installed => "Installed",
+            Tab::Categories => "Categories",
+            Tab::Audit => "Audit",
+            Tab::Stats => "Stats",
+        }
+    }
+}
+
+// ── Sort ──────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq)]
+enum SortMode {
+    Name,
+    QualityDesc,
+    Category,
+    Source,
+}
+
+impl SortMode {
+    fn label(self) -> &'static str {
+        match self {
+            SortMode::Name => "Name",
+            SortMode::QualityDesc => "Quality ↓",
+            SortMode::Category => "Category",
+            SortMode::Source => "Source",
+        }
+    }
+    fn next(self) -> Self {
+        match self {
+            SortMode::Name => SortMode::QualityDesc,
+            SortMode::QualityDesc => SortMode::Category,
+            SortMode::Category => SortMode::Source,
+            SortMode::Source => SortMode::Name,
+        }
+    }
+}
+
+// ── Mode ──────────────────────────────────────────────────
 
 enum Mode {
     Normal,
     Search,
     Action,
+    Help,
+    ContentPreview,
 }
 
-// Actions are dynamic — see App::get_actions()
+// ── Audit finding ──────────────────────────────────────────
+
+struct AuditFinding {
+    full_name: String,
+    severity: &'static str,
+    severity_color: Color,
+    warnings: Vec<String>,
+}
+
+// ── App ───────────────────────────────────────────────────
 
 struct App {
     db: Database,
@@ -28,9 +97,26 @@ struct App {
     list_state: ListState,
     search: String,
     mode: Mode,
+    tab: Tab,
+    sort: SortMode,
     action_idx: usize,
     status_msg: Option<String>,
     quit: bool,
+    // Category view state
+    categories: Vec<String>,
+    cat_state: ListState,
+    cat_skills: Vec<usize>,
+    cat_skill_state: ListState,
+    cat_focus_right: bool,
+    // Audit cache
+    audit_findings: Vec<AuditFinding>,
+    audit_state: ListState,
+    audit_computed: bool,
+    // Stats cache
+    stats_text: Vec<String>,
+    // Content preview
+    preview_content: String,
+    preview_scroll: u16,
 }
 
 impl App {
@@ -49,29 +135,52 @@ impl App {
             list_state,
             search: String::new(),
             mode: Mode::Normal,
+            tab: Tab::All,
+            sort: SortMode::Name,
             action_idx: 0,
             status_msg: None,
             quit: false,
+            categories: Vec::new(),
+            cat_state: ListState::default(),
+            cat_skills: Vec::new(),
+            cat_skill_state: ListState::default(),
+            cat_focus_right: false,
+            audit_findings: Vec::new(),
+            audit_state: ListState::default(),
+            audit_computed: false,
+            stats_text: Vec::new(),
+            preview_content: String::new(),
+            preview_scroll: 0,
         })
     }
 
     fn apply_filter(&mut self) {
-        if self.search.is_empty() {
-            self.filtered = (0..self.skills.len()).collect();
-        } else {
-            let q = self.search.to_lowercase();
-            self.filtered = self
-                .skills
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| {
-                    s.full_name.to_lowercase().contains(&q)
-                        || s.description.to_lowercase().contains(&q)
-                        || s.tags.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                })
-                .map(|(i, _)| i)
-                .collect();
+        let q = self.search.to_lowercase();
+        self.filtered = self
+            .skills
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                if q.is_empty() {
+                    return true;
+                }
+                s.full_name.to_lowercase().contains(&q)
+                    || s.description.to_lowercase().contains(&q)
+                    || s.tags.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                    || s.category.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                    || s.topics.as_deref().unwrap_or("").to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        // Apply tab filter
+        if self.tab == Tab::Installed {
+            self.filtered.retain(|&i| {
+                crate::cli::is_installed_on_disk(&self.skills[i].name)
+            });
         }
+
+        self.apply_sort();
         self.list_state.select(if self.filtered.is_empty() {
             None
         } else {
@@ -79,49 +188,204 @@ impl App {
         });
     }
 
+    fn apply_sort(&mut self) {
+        let skills = &self.skills;
+        match self.sort {
+            SortMode::Name => self.filtered.sort_by(|&a, &b| {
+                skills[a].full_name.cmp(&skills[b].full_name)
+            }),
+            SortMode::QualityDesc => self.filtered.sort_by(|&a, &b| {
+                skills[b].quality_score.cmp(&skills[a].quality_score)
+            }),
+            SortMode::Category => self.filtered.sort_by(|&a, &b| {
+                let ca = skills[a].category.as_deref().unwrap_or("~");
+                let cb = skills[b].category.as_deref().unwrap_or("~");
+                ca.cmp(cb).then_with(|| skills[a].full_name.cmp(&skills[b].full_name))
+            }),
+            SortMode::Source => self.filtered.sort_by(|&a, &b| {
+                skills[a].source_id.cmp(&skills[b].source_id)
+                    .then_with(|| skills[a].full_name.cmp(&skills[b].full_name))
+            }),
+        }
+    }
+
+    fn build_categories(&mut self) {
+        let mut cats: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        for (i, s) in self.skills.iter().enumerate() {
+            let cat = s.category.clone().unwrap_or_else(|| "uncategorized".into());
+            cats.entry(cat).or_default().push(i);
+        }
+        self.categories = cats.keys().cloned().collect();
+        if !self.categories.is_empty() && self.cat_state.selected().is_none() {
+            self.cat_state.select(Some(0));
+            self.update_cat_skills();
+        }
+    }
+
+    fn update_cat_skills(&mut self) {
+        if let Some(sel) = self.cat_state.selected() {
+            if let Some(cat) = self.categories.get(sel) {
+                self.cat_skills = self.skills.iter().enumerate()
+                    .filter(|(_, s)| s.category.as_deref().unwrap_or("uncategorized") == cat)
+                    .map(|(i, _)| i)
+                    .collect();
+                if !self.cat_skills.is_empty() {
+                    self.cat_skill_state.select(Some(0));
+                } else {
+                    self.cat_skill_state.select(None);
+                }
+            }
+        }
+    }
+
+    fn compute_audit(&mut self) {
+        if self.audit_computed {
+            return;
+        }
+        self.audit_findings.clear();
+        for s in &self.skills {
+            if let Some(content) = &s.content {
+                let (_, warnings) = crate::sanitize::sanitize_skill_content(content);
+                if !warnings.is_empty() {
+                    let (severity, color) = classify_severity_tui(&warnings);
+                    self.audit_findings.push(AuditFinding {
+                        full_name: s.full_name.clone(),
+                        severity,
+                        severity_color: color,
+                        warnings,
+                    });
+                }
+            }
+        }
+        // Sort: HIGH first, then MEDIUM, then LOW
+        self.audit_findings.sort_by_key(|f| match f.severity {
+            "HIGH" => 0,
+            "MEDIUM" => 1,
+            _ => 2,
+        });
+        if !self.audit_findings.is_empty() {
+            self.audit_state.select(Some(0));
+        }
+        self.audit_computed = true;
+    }
+
+    fn compute_stats(&mut self) {
+        let total = self.skills.len();
+        let with_content = self.skills.iter().filter(|s| s.content.is_some()).count();
+        let installed = self.skills.iter().filter(|s| crate::cli::is_installed_on_disk(&s.name)).count();
+
+        // Category breakdown
+        let mut cat_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for s in &self.skills {
+            let cat = s.category.as_deref().unwrap_or("uncategorized");
+            *cat_counts.entry(cat).or_default() += 1;
+        }
+
+        // Source breakdown
+        let mut src_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for s in &self.skills {
+            *src_counts.entry(&s.source_id).or_default() += 1;
+        }
+
+        let mut lines = vec![
+            format!("skill-stash v{}", env!("CARGO_PKG_VERSION")),
+            String::new(),
+            format!("Total skills:    {total}"),
+            format!("With content:    {with_content}"),
+            format!("Installed:       {installed}"),
+            format!("Stubs:           {}", total - with_content),
+            String::new(),
+            "Categories:".into(),
+        ];
+        for (cat, count) in &cat_counts {
+            let bar_len = (*count * 20) / total.max(1);
+            let bar: String = "█".repeat(bar_len);
+            lines.push(format!("  {cat:16} {bar} {count}"));
+        }
+        lines.push(String::new());
+        lines.push("Sources:".into());
+        let mut src_vec: Vec<_> = src_counts.into_iter().collect();
+        src_vec.sort_by_key(|a| std::cmp::Reverse(a.1));
+        for (src, count) in src_vec.iter().take(10) {
+            let bar_len = (*count * 20) / total.max(1);
+            let bar: String = "█".repeat(bar_len);
+            lines.push(format!("  {src:16} {bar} {count}"));
+        }
+        if src_vec.len() > 10 {
+            lines.push(format!("  ... and {} more sources", src_vec.len() - 10));
+        }
+        self.stats_text = lines;
+    }
+
     fn get_actions(&self) -> Vec<&'static str> {
         let Some(skill) = self.selected_skill() else {
             return vec!["Back"];
         };
         let installed = crate::cli::is_installed_on_disk(&skill.name);
+        let has_content = skill.content.is_some() || skill.source_url.is_some();
+        let mut actions = Vec::new();
         if installed {
-            vec![
-                "Uninstall from disk",
-                "Show content",
-                "Remove from collection",
-                "Back",
-            ]
-        } else {
-            vec![
-                "Install to disk",
-                "Show content",
-                "Remove from collection",
-                "Back",
-            ]
+            actions.push("Uninstall from disk");
+        } else if has_content {
+            actions.push("Install to disk");
         }
+        actions.push("Show content");
+        actions.push("Audit this skill");
+        actions.push("Remove from collection");
+        actions.push("Back");
+        actions
     }
 
     fn selected_skill(&self) -> Option<&SkillRow> {
-        self.list_state
-            .selected()
-            .and_then(|i| self.filtered.get(i))
-            .map(|&idx| &self.skills[idx])
+        match self.tab {
+            Tab::Categories => {
+                if self.cat_focus_right {
+                    self.cat_skill_state
+                        .selected()
+                        .and_then(|i| self.cat_skills.get(i))
+                        .map(|&idx| &self.skills[idx])
+                } else {
+                    None
+                }
+            }
+            _ => {
+                self.list_state
+                    .selected()
+                    .and_then(|i| self.filtered.get(i))
+                    .map(|&idx| &self.skills[idx])
+            }
+        }
     }
 
     fn move_selection(&mut self, delta: i32) {
-        if self.filtered.is_empty() {
-            return;
+        match self.tab {
+            Tab::Categories => {
+                if self.cat_focus_right {
+                    move_state(&mut self.cat_skill_state, self.cat_skills.len(), delta);
+                } else {
+                    move_state(&mut self.cat_state, self.categories.len(), delta);
+                    self.update_cat_skills();
+                }
+            }
+            Tab::Audit => {
+                move_state(&mut self.audit_state, self.audit_findings.len(), delta);
+            }
+            _ => {
+                move_state(&mut self.list_state, self.filtered.len(), delta);
+            }
         }
-        let len = self.filtered.len();
-        let cur = self.list_state.selected().unwrap_or(0) as i32;
-        let next = (cur + delta).clamp(0, len as i32 - 1) as usize;
-        self.list_state.select(Some(next));
+    }
+
+    fn page_selection(&mut self, page_size: usize, forward: bool) {
+        let delta = if forward { page_size as i32 } else { -(page_size as i32) };
+        self.move_selection(delta);
     }
 
     fn reload_skills(&mut self) {
         if let Ok(s) = self.db.list_lightweight() {
             self.skills = s;
             self.apply_filter();
+            self.audit_computed = false;
         }
     }
 
@@ -143,7 +407,6 @@ impl App {
 
         match action {
             "Install to disk" => {
-                // Auto-fetch content if missing
                 let content = if has_content {
                     self.db
                         .get_skill(&full_name)
@@ -189,7 +452,7 @@ impl App {
                         Err(e) => self.status_msg = Some(format!("Error: {e}")),
                     }
                 } else if self.status_msg.is_none() {
-                    self.status_msg = Some("No content and no source URL to fetch from".into());
+                    self.status_msg = Some("No content and no source URL".into());
                 }
             }
             "Uninstall from disk" => {
@@ -197,28 +460,47 @@ impl App {
                     let skill_dir = base.home_dir().join(".claude").join("skills").join(&name);
                     if skill_dir.exists() {
                         let _ = std::fs::remove_dir_all(&skill_dir);
-                        self.status_msg = Some("Uninstalled from disk (kept in collection)".into());
+                        self.status_msg = Some("Uninstalled from disk".into());
                         self.reload_skills();
-                    } else {
-                        self.status_msg = Some("Not installed on disk".into());
                     }
                 }
             }
             "Show content" => {
                 if let Ok(Some(full)) = self.db.get_skill(&full_name) {
                     if let Some(c) = full.content {
-                        let end = c.char_indices().nth(2000).map_or(c.len(), |(i, _)| i);
-                        self.status_msg =
-                            Some(format!("Content ({} chars):\n{}", c.len(), &c[..end]));
+                        self.preview_content = c;
+                        self.preview_scroll = 0;
+                        self.mode = Mode::ContentPreview;
+                        return;
                     } else {
                         self.status_msg = Some("No content available".into());
                     }
                 }
             }
+            "Audit this skill" => {
+                if let Ok(Some(full)) = self.db.get_skill(&full_name) {
+                    if let Some(content) = &full.content {
+                        let (_, warnings) = crate::sanitize::sanitize_skill_content(content);
+                        if warnings.is_empty() {
+                            self.status_msg = Some(format!("{full_name}: CLEAN — no findings"));
+                        } else {
+                            let (sev, _) = classify_severity_tui(&warnings);
+                            let detail: Vec<String> = warnings.iter().map(|w| format!("  - {w}")).collect();
+                            self.status_msg = Some(format!(
+                                "{full_name}: {sev} ({} finding{})\n{}",
+                                warnings.len(),
+                                if warnings.len() == 1 { "" } else { "s" },
+                                detail.join("\n")
+                            ));
+                        }
+                    } else {
+                        self.status_msg = Some("No content to audit".into());
+                    }
+                }
+            }
             "Remove from collection" => match self.db.remove_skill(&full_name) {
                 Ok(true) => {
-                    self.status_msg =
-                        Some(format!("Removed {full_name} from collection (not on disk)"));
+                    self.status_msg = Some(format!("Removed {full_name}"));
                     self.reload_skills();
                 }
                 Ok(false) => self.status_msg = Some("Not found".into()),
@@ -231,40 +513,544 @@ impl App {
     }
 }
 
+fn move_state(state: &mut ListState, len: usize, delta: i32) {
+    if len == 0 {
+        return;
+    }
+    let cur = state.selected().unwrap_or(0) as i32;
+    let next = (cur + delta).clamp(0, len as i32 - 1) as usize;
+    state.select(Some(next));
+}
+
 fn tui_install_icon(name: &str, db_content: Option<&str>) -> (&'static str, Color) {
     if crate::cli::is_installed_on_disk(name) {
         if crate::cli::has_update_available(name, db_content) {
-            ("▲", Color::Yellow) // update available
+            ("▲", Color::Yellow)
         } else {
-            ("■", Color::Green) // installed, current
+            ("■", Color::Green)
         }
     } else if db_content.is_some() {
-        ("□", Color::White) // available
+        ("□", Color::White)
     } else {
-        ("·", Color::DarkGray) // stub
+        ("·", Color::DarkGray)
     }
 }
 
-fn origin_label(s: &SkillRow) -> String {
-    let url = match &s.source_url {
-        Some(u) => u.as_str(),
-        None => {
-            return if s.source_id == "local" {
-                "local".into()
-            } else {
-                format!("{} (unknown)", s.source_id)
-            };
-        }
-    };
-    let formatted = crate::cli::format_source_url(url);
-    let kind = if url.starts_with("https://") {
-        "online"
-    } else if url.starts_with("C:") || url.starts_with("/") {
-        "local"
+fn quality_bar(score: i32, width: usize) -> Vec<Span<'static>> {
+    let filled = ((score as usize) * width) / 100;
+    let empty = width.saturating_sub(filled);
+    let color = if score >= 70 {
+        Color::White
+    } else if score >= 40 {
+        Color::DarkGray
     } else {
-        "unknown"
+        Color::Red
     };
-    format!("{formatted} ({kind})")
+    vec![
+        Span::styled("█".repeat(filled), Style::default().fg(color)),
+        Span::styled("░".repeat(empty), Style::default().fg(Color::DarkGray)),
+        Span::raw(format!(" {score}")),
+    ]
+}
+
+fn classify_severity_tui(warnings: &[String]) -> (&'static str, Color) {
+    let high = [
+        "system-reminder", "<system>", "role injection", "instruction override",
+        "chatml", "function_calls", "tool_call", "tool_use",
+    ];
+    let medium = ["important", "critical", "llama", "<<sys>>", "zero-width"];
+
+    for w in warnings {
+        let lower = w.to_lowercase();
+        if high.iter().any(|p| lower.contains(p)) {
+            return ("HIGH", Color::Red);
+        }
+    }
+    for w in warnings {
+        let lower = w.to_lowercase();
+        if medium.iter().any(|p| lower.contains(p)) {
+            return ("MEDIUM", Color::Yellow);
+        }
+    }
+    ("LOW", Color::DarkGray)
+}
+
+fn origin_label(s: &SkillRow) -> String {
+    match &s.source_url {
+        Some(u) => crate::cli::format_source_url(u),
+        None if s.source_id == "local" => "local".into(),
+        None => s.source_id.clone(),
+    }
+}
+
+// ── Drawing ───────────────────────────────────────────────
+
+fn draw(frame: &mut Frame, app: &mut App) {
+    let outer = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1), // tabs
+            Constraint::Length(3), // search/stats bar
+            Constraint::Min(5),   // main
+            Constraint::Length(1), // footer
+        ])
+        .split(frame.area());
+
+    draw_tabs(frame, app, outer[0]);
+    draw_top_bar(frame, app, outer[1]);
+
+    match app.tab {
+        Tab::All | Tab::Installed => draw_list_view(frame, app, outer[2]),
+        Tab::Categories => draw_category_view(frame, app, outer[2]),
+        Tab::Audit => draw_audit_view(frame, app, outer[2]),
+        Tab::Stats => draw_stats_view(frame, app, outer[2]),
+    }
+
+    draw_footer(frame, app, outer[3]);
+
+    // Overlays
+    match app.mode {
+        Mode::Help => draw_help_popup(frame),
+        Mode::ContentPreview => draw_content_preview(frame, app),
+        _ => {}
+    }
+}
+
+fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
+    let titles: Vec<Line> = TABS.iter().map(|t| {
+        let style = if *t == app.tab {
+            Style::default().fg(Color::White).add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        Line::styled(format!(" {} ", t.label()), style)
+    }).collect();
+    let tabs = Tabs::new(titles)
+        .select(TABS.iter().position(|&t| t == app.tab).unwrap_or(0))
+        .divider("│")
+        .style(Style::default().fg(Color::DarkGray));
+    frame.render_widget(tabs, area);
+}
+
+fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
+    let top = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+        .split(area);
+
+    let search_label = match app.mode {
+        Mode::Search => format!(" Search: {}▌ ", app.search),
+        _ if !app.search.is_empty() => format!(" Filter: {} ", app.search),
+        _ => " Press / to search ".to_string(),
+    };
+    frame.render_widget(
+        Paragraph::new(search_label).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(" skill-stash "),
+        ),
+        top[0],
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            " {} total │ {} shown │ Sort: {} ",
+            app.skills.len(),
+            app.filtered.len(),
+            app.sort.label(),
+        ))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        ),
+        top[1],
+    );
+}
+
+fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let main = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+
+    // Left: skill list
+    let items: Vec<ListItem> = app
+        .filtered
+        .iter()
+        .map(|&idx| {
+            let s = &app.skills[idx];
+            let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+            ListItem::new(Line::from(vec![
+                Span::styled(icon, Style::default().fg(color)),
+                Span::raw(format!(" {}", s.full_name)),
+            ]))
+        })
+        .collect();
+    let tab_label = app.tab.label();
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(format!(" {tab_label} ({}) ", app.filtered.len())),
+        )
+        .highlight_style(Style::default().fg(Color::White).add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(list, main[0], &mut app.list_state);
+
+    // Right: detail or action
+    let detail_area = main[1];
+    let right_width = detail_area.width.saturating_sub(4) as usize;
+
+    let detail_lines: Vec<Line> = match app.mode {
+        Mode::Action => build_action_lines(app),
+        _ => build_detail_lines(app, right_width),
+    };
+
+    frame.render_widget(
+        Paragraph::new(detail_lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" Detail "),
+            )
+            .wrap(Wrap { trim: false }),
+        detail_area,
+    );
+}
+
+fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let main = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(25),
+            Constraint::Percentage(35),
+            Constraint::Percentage(40),
+        ])
+        .split(area);
+
+    // Left: category list
+    let cat_items: Vec<ListItem> = app.categories.iter().enumerate().map(|(i, cat)| {
+        let count = app.skills.iter()
+            .filter(|s| s.category.as_deref().unwrap_or("uncategorized") == cat)
+            .count();
+        let style = if !app.cat_focus_right && app.cat_state.selected() == Some(i) {
+            Style::default().fg(Color::White)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        ListItem::new(Line::styled(format!(" {cat} ({count})"), style))
+    }).collect();
+    let cat_border = if !app.cat_focus_right {
+        Color::White
+    } else {
+        Color::DarkGray
+    };
+    let cat_list = List::new(cat_items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(cat_border))
+                .title(" Categories "),
+        )
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(cat_list, main[0], &mut app.cat_state);
+
+    // Middle: skills in selected category
+    let skill_items: Vec<ListItem> = app.cat_skills.iter().map(|&idx| {
+        let s = &app.skills[idx];
+        let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+        ListItem::new(Line::from(vec![
+            Span::styled(icon, Style::default().fg(color)),
+            Span::raw(format!(" {}", s.name)),
+        ]))
+    }).collect();
+    let skill_border = if app.cat_focus_right { Color::White } else { Color::DarkGray };
+    let skill_list = List::new(skill_items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(skill_border))
+                .title(format!(" Skills ({}) ", app.cat_skills.len())),
+        )
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(skill_list, main[1], &mut app.cat_skill_state);
+
+    // Right: detail for selected skill
+    let right_width = main[2].width.saturating_sub(4) as usize;
+    let detail_lines: Vec<Line> = match app.mode {
+        Mode::Action => build_action_lines(app),
+        _ => build_detail_lines(app, right_width),
+    };
+    frame.render_widget(
+        Paragraph::new(detail_lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" Detail "),
+            )
+            .wrap(Wrap { trim: false }),
+        main[2],
+    );
+}
+
+fn draw_audit_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let main = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+        .split(area);
+
+    // Left: findings list
+    let items: Vec<ListItem> = app.audit_findings.iter().map(|f| {
+        ListItem::new(Line::from(vec![
+            Span::styled(
+                format!("{:6}", f.severity),
+                Style::default().fg(f.severity_color),
+            ),
+            Span::raw(format!(" {} ({} finding{})",
+                f.full_name,
+                f.warnings.len(),
+                if f.warnings.len() == 1 { "" } else { "s" },
+            )),
+        ]))
+    }).collect();
+
+    let high_count = app.audit_findings.iter().filter(|f| f.severity == "HIGH").count();
+    let med_count = app.audit_findings.iter().filter(|f| f.severity == "MEDIUM").count();
+    let low_count = app.audit_findings.iter().filter(|f| f.severity == "LOW").count();
+    let title = format!(
+        " Audit: {} flagged (H:{high_count} M:{med_count} L:{low_count}) ",
+        app.audit_findings.len()
+    );
+
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(title),
+        )
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(list, main[0], &mut app.audit_state);
+
+    // Right: finding detail
+    let detail_lines: Vec<Line> = if let Some(sel) = app.audit_state.selected() {
+        if let Some(finding) = app.audit_findings.get(sel) {
+            let mut lines = vec![
+                Line::from(finding.full_name.as_str()),
+                Line::styled(
+                    format!("Severity: {}", finding.severity),
+                    Style::default().fg(finding.severity_color),
+                ),
+                Line::from("─".repeat((main[1].width.saturating_sub(4) as usize).min(40))),
+                Line::from(""),
+            ];
+            for w in &finding.warnings {
+                lines.push(Line::from(format!("  • {w}")));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::styled(
+                "These patterns would be stripped on load.",
+                Style::default().fg(Color::DarkGray),
+            ));
+            lines
+        } else {
+            vec![Line::from("No finding selected")]
+        }
+    } else {
+        vec![Line::from("No findings to display")]
+    };
+
+    frame.render_widget(
+        Paragraph::new(detail_lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" Finding Detail "),
+            )
+            .wrap(Wrap { trim: false }),
+        main[1],
+    );
+}
+
+fn draw_stats_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let lines: Vec<Line> = app.stats_text.iter().map(|l| Line::from(l.as_str())).collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" Collection Stats "),
+            )
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
+    let keys = match app.mode {
+        Mode::Normal => match app.tab {
+            Tab::Categories => " [q]uit  [1-5]tab  [Tab]pane  [j/k]nav  [Enter]act  [?]help ",
+            Tab::Audit => " [q]uit  [1-5]tab  [j/k]nav  [?]help ",
+            Tab::Stats => " [q]uit  [1-5]tab  [?]help ",
+            _ => " [q]uit  [1-5]tab  [/]search  [s]sort  [j/k]nav  [Enter]act  [?]help ",
+        },
+        Mode::Search => " Type to filter │ [Esc]done │ [Enter]accept ",
+        Mode::Action => " [j/k]select  [Enter]confirm  [Esc]back ",
+        Mode::Help => " [Esc]close  [q]close ",
+        Mode::ContentPreview => " [j/k]scroll  [PgUp/Dn]page  [Esc]close ",
+    };
+    frame.render_widget(
+        Paragraph::new(keys).style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::REVERSED)),
+        area,
+    );
+}
+
+fn draw_help_popup(frame: &mut Frame) {
+    let area = centered_rect(60, 70, frame.area());
+    frame.render_widget(Clear, area);
+
+    let help = vec![
+        Line::from(""),
+        Line::styled("  Navigation", Style::default().add_modifier(Modifier::BOLD)),
+        Line::from("  1-5          Switch tab (All/Installed/Categories/Audit/Stats)"),
+        Line::from("  j / ↓        Move down"),
+        Line::from("  k / ↑        Move up"),
+        Line::from("  PgDn/Ctrl+D  Page down"),
+        Line::from("  PgUp/Ctrl+U  Page up"),
+        Line::from("  g / Home     Jump to top"),
+        Line::from("  G / End      Jump to bottom"),
+        Line::from("  Tab          Switch pane (Categories view)"),
+        Line::from(""),
+        Line::styled("  Actions", Style::default().add_modifier(Modifier::BOLD)),
+        Line::from("  /            Search / filter skills"),
+        Line::from("  s            Cycle sort mode"),
+        Line::from("  Enter        Open action menu"),
+        Line::from("  Esc          Close / clear filter"),
+        Line::from("  q            Quit"),
+        Line::from(""),
+        Line::styled("  Icons", Style::default().add_modifier(Modifier::BOLD)),
+        Line::from("  ■  Installed on disk"),
+        Line::from("  ▲  Update available"),
+        Line::from("  □  Content available"),
+        Line::from("  ·  Stub (no content)"),
+    ];
+
+    frame.render_widget(
+        Paragraph::new(help)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Help ")
+                    .border_style(Style::default().fg(Color::White)),
+            )
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn draw_content_preview(frame: &mut Frame, app: &App) {
+    let area = centered_rect(85, 85, frame.area());
+    frame.render_widget(Clear, area);
+
+    let lines: Vec<Line> = app.preview_content.lines().map(Line::from).collect();
+    let total = lines.len() as u16;
+
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" Content ({} lines) — Esc to close ", total))
+                    .border_style(Style::default().fg(Color::White)),
+            )
+            .scroll((app.preview_scroll, 0))
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn build_action_lines(app: &App) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from("Select action:".to_string()), Line::from(String::new())];
+    let actions = app.get_actions();
+    for (i, action) in actions.iter().enumerate() {
+        let prefix = if i == app.action_idx { "▸ " } else { "  " };
+        let style = if i == app.action_idx {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        lines.push(Line::styled(format!("{prefix}{action}"), style));
+    }
+    if let Some(msg) = &app.status_msg {
+        lines.push(Line::from(String::new()));
+        for l in msg.lines() {
+            lines.push(Line::from(l.to_string()));
+        }
+    }
+    lines
+}
+
+fn build_detail_lines(app: &App, right_width: usize) -> Vec<Line<'static>> {
+    let Some(s) = app.selected_skill() else {
+        return vec![Line::from("No skill selected".to_string())];
+    };
+    let mut lines = vec![
+        Line::styled(s.full_name.clone(), Style::default().add_modifier(Modifier::BOLD)),
+        Line::from("─".repeat(right_width.min(40))),
+    ];
+
+    // Quality bar
+    let mut quality_line = vec![Span::raw("Quality:   ")];
+    quality_line.extend(quality_bar(s.quality_score, 10));
+    lines.push(Line::from(quality_line));
+
+    if let Some(tags) = &s.tags {
+        if !tags.is_empty() {
+            lines.push(Line::from(format!("Tags:      {tags}")));
+        }
+    }
+    if s.component_type != "skill" {
+        lines.push(Line::from(format!("Type:      {}", s.component_type)));
+    }
+    if let Some(cat) = &s.category {
+        if !cat.is_empty() {
+            lines.push(Line::from(format!("Category:  {cat}")));
+        }
+    }
+    if let Some(topics) = &s.topics {
+        if !topics.is_empty() {
+            lines.push(Line::from(format!("Topics:    {topics}")));
+        }
+    }
+    if let Some(triggers) = &s.triggers {
+        if !triggers.is_empty() {
+            let trunc = crate::cli::truncate_str(triggers, right_width.saturating_sub(11).max(20));
+            lines.push(Line::from(format!("Triggers:  {trunc}")));
+        }
+    }
+    let installed = crate::cli::is_installed_on_disk(&s.name);
+    lines.push(Line::from(format!(
+        "Installed: {}",
+        if installed { "yes" } else { "no" }
+    )));
+    lines.push(Line::from(format!("Origin:    {}", origin_label(s))));
+    lines.push(Line::from(String::new()));
+
+    for wl in word_wrap(&s.description, right_width.max(20)) {
+        lines.push(Line::from(wl));
+    }
+    if let Some(msg) = &app.status_msg {
+        lines.push(Line::from(String::new()));
+        for l in msg.lines() {
+            lines.push(Line::from(l.to_string()));
+        }
+    }
+    lines
 }
 
 fn word_wrap(text: &str, width: usize) -> Vec<String> {
@@ -286,157 +1072,26 @@ fn word_wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn draw(frame: &mut Frame, app: &mut App) {
-    let outer = Layout::default()
+fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
+    let popup_layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
-            Constraint::Min(5),
-            Constraint::Length(1),
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
         ])
-        .split(frame.area());
-
-    // Top bar
-    let top = Layout::default()
+        .split(area);
+    Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
-        .split(outer[0]);
-
-    let search_label = match app.mode {
-        Mode::Search => format!(" Search: {}_ ", app.search),
-        _ if !app.search.is_empty() => format!(" Filter: {} ", app.search),
-        _ => " Press / to search ".to_string(),
-    };
-    frame.render_widget(
-        Paragraph::new(search_label).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" skill-stash "),
-        ),
-        top[0],
-    );
-    frame.render_widget(
-        Paragraph::new(format!(
-            " {} skills | {} shown ",
-            app.skills.len(),
-            app.filtered.len()
-        ))
-        .block(Block::default().borders(Borders::ALL).title(" Stats ")),
-        top[1],
-    );
-
-    // Main: list + detail
-    let main = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(outer[1]);
-
-    // Left: skill list
-    let items: Vec<ListItem> = app
-        .filtered
-        .iter()
-        .map(|&idx| {
-            let s = &app.skills[idx];
-            let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
-            ListItem::new(Line::from(vec![
-                Span::styled(icon, Style::default().fg(color)),
-                Span::raw(format!(" {}", s.full_name)),
-            ]))
-        })
-        .collect();
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Skills ({}) ", app.filtered.len())),
-        )
-        .highlight_style(Style::default().reversed());
-    frame.render_stateful_widget(list, main[0], &mut app.list_state);
-
-    // Right: detail or action
-    let right_width = main[1].width.saturating_sub(4) as usize;
-    let detail_lines: Vec<Line> = match app.mode {
-        Mode::Action => {
-            let mut lines = vec![Line::from("Select action:"), Line::from("")];
-            let actions = app.get_actions();
-            for (i, action) in actions.iter().enumerate() {
-                let prefix = if i == app.action_idx { "▸ " } else { "  " };
-                let style = if i == app.action_idx {
-                    Style::default().reversed()
-                } else {
-                    Style::default()
-                };
-                lines.push(Line::styled(format!("{prefix}{action}"), style));
-            }
-            if let Some(msg) = &app.status_msg {
-                lines.push(Line::from(""));
-                lines.push(Line::from(msg.as_str()));
-            }
-            lines
-        }
-        _ => {
-            if let Some(s) = app.selected_skill() {
-                let mut lines = vec![
-                    Line::from(s.full_name.as_str()),
-                    Line::from("─".repeat(right_width.min(40))),
-                    Line::from(format!("Quality:   {}", s.quality_score)),
-                ];
-                if let Some(tags) = &s.tags {
-                    if !tags.is_empty() {
-                        lines.push(Line::from(format!("Tags:      {tags}")));
-                    }
-                }
-                if s.component_type != "skill" {
-                    lines.push(Line::from(format!("Type:      {}", s.component_type)));
-                }
-                if let Some(cat) = &s.category {
-                    if !cat.is_empty() {
-                        lines.push(Line::from(format!("Category:  {cat}")));
-                    }
-                }
-                if let Some(topics) = &s.topics {
-                    if !topics.is_empty() {
-                        lines.push(Line::from(format!("Topics:    {topics}")));
-                    }
-                }
-                let installed = crate::cli::is_installed_on_disk(&s.name);
-                lines.push(Line::from(format!(
-                    "Installed: {}",
-                    if installed { "yes" } else { "no" }
-                )));
-                lines.push(Line::from(format!("Origin:    {}", origin_label(s))));
-                lines.push(Line::from(""));
-                for wl in word_wrap(&s.description, right_width.max(20)) {
-                    lines.push(Line::from(wl));
-                }
-                if let Some(msg) = &app.status_msg {
-                    lines.push(Line::from(""));
-                    lines.push(Line::from(msg.as_str()));
-                }
-                lines
-            } else {
-                vec![Line::from("No skill selected")]
-            }
-        }
-    };
-    frame.render_widget(
-        Paragraph::new(detail_lines)
-            .block(Block::default().borders(Borders::ALL).title(" Detail "))
-            .wrap(Wrap { trim: false }),
-        main[1],
-    );
-
-    // Footer
-    let keys = match app.mode {
-        Mode::Normal => " [q]uit  [/]search  [j/k]nav  [Enter]actions  [Esc]clear ",
-        Mode::Search => " Type to filter | [Esc]done | [Enter]accept ",
-        Mode::Action => " [j/k]select  [Enter]confirm  [Esc]back ",
-    };
-    frame.render_widget(
-        Paragraph::new(keys).style(Style::default().reversed()),
-        outer[2],
-    );
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
 }
+
+// ── Event loop ────────────────────────────────────────────
 
 pub fn run() -> anyhow::Result<()> {
     let mut app = App::new()?;
@@ -450,6 +1105,18 @@ pub fn run() -> anyhow::Result<()> {
     result
 }
 
+fn switch_tab(app: &mut App, tab: Tab) {
+    app.tab = tab;
+    app.status_msg = None;
+    app.mode = Mode::Normal;
+    match tab {
+        Tab::Categories => app.build_categories(),
+        Tab::Audit => app.compute_audit(),
+        Tab::Stats => app.compute_stats(),
+        _ => app.apply_filter(),
+    }
+}
+
 fn run_loop(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<std::io::Stdout>>,
     app: &mut App,
@@ -461,38 +1128,125 @@ fn run_loop(
                 continue;
             }
             match app.mode {
-                Mode::Normal => match key.code {
-                    KeyCode::Char('q') => app.quit = true,
-                    KeyCode::Char('/') => {
-                        app.mode = Mode::Search;
-                        app.status_msg = None;
-                    }
-                    KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
-                    KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
-                    KeyCode::Char('G') | KeyCode::End => {
-                        if !app.filtered.is_empty() {
-                            app.list_state.select(Some(app.filtered.len() - 1));
-                        }
-                    }
-                    KeyCode::Char('g') | KeyCode::Home => {
-                        if !app.filtered.is_empty() {
-                            app.list_state.select(Some(0));
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if app.selected_skill().is_some() {
-                            app.mode = Mode::Action;
-                            app.action_idx = 0;
-                            app.status_msg = None;
-                        }
-                    }
-                    KeyCode::Esc => {
-                        app.search.clear();
-                        app.status_msg = None;
-                        app.apply_filter();
+                Mode::Help => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                        app.mode = Mode::Normal;
                     }
                     _ => {}
                 },
+                Mode::ContentPreview => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
+                    KeyCode::Char('j') | KeyCode::Down => app.preview_scroll += 1,
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        app.preview_scroll = app.preview_scroll.saturating_sub(1);
+                    }
+                    KeyCode::PageDown => app.preview_scroll += 20,
+                    KeyCode::PageUp => {
+                        app.preview_scroll = app.preview_scroll.saturating_sub(20);
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => app.preview_scroll = 0,
+                    _ => {}
+                },
+                Mode::Normal => {
+                    // Global keys
+                    match key.code {
+                        KeyCode::Char('q') => {
+                            app.quit = true;
+                            continue;
+                        }
+                        KeyCode::Char('?') => {
+                            app.mode = Mode::Help;
+                            continue;
+                        }
+                        KeyCode::Char('1') => { switch_tab(app, Tab::All); continue; }
+                        KeyCode::Char('2') => { switch_tab(app, Tab::Installed); continue; }
+                        KeyCode::Char('3') => { switch_tab(app, Tab::Categories); continue; }
+                        KeyCode::Char('4') => { switch_tab(app, Tab::Audit); continue; }
+                        KeyCode::Char('5') => { switch_tab(app, Tab::Stats); continue; }
+                        _ => {}
+                    }
+
+                    // Tab-specific keys
+                    match app.tab {
+                        Tab::All | Tab::Installed => match key.code {
+                            KeyCode::Char('/') => {
+                                app.mode = Mode::Search;
+                                app.status_msg = None;
+                            }
+                            KeyCode::Char('s') => {
+                                app.sort = app.sort.next();
+                                app.apply_filter();
+                            }
+                            KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                            KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                            KeyCode::PageDown => app.page_selection(15, true),
+                            KeyCode::PageUp => app.page_selection(15, false),
+                            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.page_selection(10, true);
+                            }
+                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                app.page_selection(10, false);
+                            }
+                            KeyCode::Char('G') | KeyCode::End => {
+                                if !app.filtered.is_empty() {
+                                    app.list_state.select(Some(app.filtered.len() - 1));
+                                }
+                            }
+                            KeyCode::Char('g') | KeyCode::Home => {
+                                if !app.filtered.is_empty() {
+                                    app.list_state.select(Some(0));
+                                }
+                            }
+                            KeyCode::Enter => {
+                                if app.selected_skill().is_some() {
+                                    app.mode = Mode::Action;
+                                    app.action_idx = 0;
+                                    app.status_msg = None;
+                                }
+                            }
+                            KeyCode::Esc => {
+                                app.search.clear();
+                                app.status_msg = None;
+                                app.apply_filter();
+                            }
+                            _ => {}
+                        },
+                        Tab::Categories => match key.code {
+                            KeyCode::Tab => {
+                                app.cat_focus_right = !app.cat_focus_right;
+                            }
+                            KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                            KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                            KeyCode::PageDown => app.page_selection(15, true),
+                            KeyCode::PageUp => app.page_selection(15, false),
+                            KeyCode::Enter => {
+                                if !app.cat_focus_right {
+                                    app.cat_focus_right = true;
+                                } else if app.selected_skill().is_some() {
+                                    app.mode = Mode::Action;
+                                    app.action_idx = 0;
+                                    app.status_msg = None;
+                                }
+                            }
+                            KeyCode::Esc => {
+                                if app.cat_focus_right {
+                                    app.cat_focus_right = false;
+                                } else {
+                                    app.status_msg = None;
+                                }
+                            }
+                            _ => {}
+                        },
+                        Tab::Audit => match key.code {
+                            KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                            KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                            KeyCode::PageDown => app.page_selection(15, true),
+                            KeyCode::PageUp => app.page_selection(15, false),
+                            _ => {}
+                        },
+                        Tab::Stats => {}
+                    }
+                }
                 Mode::Search => match key.code {
                     KeyCode::Esc | KeyCode::Enter => app.mode = Mode::Normal,
                     KeyCode::Backspace => {
