@@ -45,6 +45,7 @@ impl Database {
             "category TEXT",
             "topics TEXT",
             "last_fetch_error TEXT",
+            "pinned INTEGER DEFAULT 0",
         ] {
             let name = col.split_whitespace().next().unwrap();
             let has = self
@@ -232,6 +233,24 @@ impl Database {
             "INSERT INTO operation_log (op_type, skill_name) VALUES (?1, ?2)",
             params![op_type, skill_name],
         )?;
+        Ok(())
+    }
+
+    pub fn get_last_operation(&self) -> Result<Option<(i64, String, String, String)>, DbError> {
+        match self.conn.query_row(
+            "SELECT id, op_type, skill_name, created_at FROM operation_log ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ) {
+            Ok(row) => Ok(Some(row)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn delete_operation(&self, id: i64) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM operation_log WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -486,12 +505,56 @@ impl Database {
         &self,
     ) -> Result<Vec<(String, String, Option<String>)>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT full_name, source_url, content_hash FROM skills WHERE source_url IS NOT NULL AND source_url != ''"
+            "SELECT full_name, source_url, content_hash FROM skills WHERE source_url IS NOT NULL AND source_url != '' AND COALESCE(pinned, 0) = 0"
         )?;
         let rows = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<SqlResult<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    pub fn pin_skill(&self, full_name: &str) -> Result<bool, DbError> {
+        let changed = self.conn.execute(
+            "UPDATE skills SET pinned = 1 WHERE full_name = ?1",
+            params![full_name],
+        )?;
+        if changed > 0 {
+            let _ = self.log_operation("pin", full_name);
+        }
+        Ok(changed > 0)
+    }
+
+    pub fn unpin_skill(&self, full_name: &str) -> Result<bool, DbError> {
+        let changed = self.conn.execute(
+            "UPDATE skills SET pinned = 0 WHERE full_name = ?1",
+            params![full_name],
+        )?;
+        if changed > 0 {
+            let _ = self.log_operation("unpin", full_name);
+        }
+        Ok(changed > 0)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_pinned(&self, full_name: &str) -> bool {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(pinned, 0) FROM skills WHERE full_name = ?1",
+                params![full_name],
+                |r| r.get::<_, i32>(0),
+            )
+            .unwrap_or(0)
+            == 1
+    }
+
+    pub fn count_pinned(&self) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM skills WHERE COALESCE(pinned, 0) = 1",
+                [],
+                |r| r.get::<_, usize>(0),
+            )
+            .unwrap_or(0)
     }
 
     pub fn update_skill_content(

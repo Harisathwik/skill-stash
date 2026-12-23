@@ -24,9 +24,10 @@ enum Tab {
     Categories,
     Audit,
     Stats,
+    Profiles,
 }
 
-const TABS: [Tab; 5] = [Tab::All, Tab::Installed, Tab::Categories, Tab::Audit, Tab::Stats];
+const TABS: [Tab; 6] = [Tab::All, Tab::Installed, Tab::Categories, Tab::Audit, Tab::Stats, Tab::Profiles];
 
 impl Tab {
     fn label(self) -> &'static str {
@@ -36,6 +37,7 @@ impl Tab {
             Tab::Categories => "Categories",
             Tab::Audit => "Audit",
             Tab::Stats => "Stats",
+            Tab::Profiles => "Profiles",
         }
     }
 }
@@ -117,6 +119,15 @@ struct App {
     // Content preview
     preview_content: String,
     preview_scroll: u16,
+    // Profile view state
+    prof_list: Vec<(String, usize)>,
+    prof_state: ListState,
+    prof_skills: Vec<SkillRow>,
+    prof_skill_state: ListState,
+    prof_focus_right: bool,
+    prof_active: String,
+    prof_action_idx: usize,
+    prof_action_mode: bool,
 }
 
 impl App {
@@ -151,6 +162,14 @@ impl App {
             stats_text: Vec::new(),
             preview_content: String::new(),
             preview_scroll: 0,
+            prof_list: Vec::new(),
+            prof_state: ListState::default(),
+            prof_skills: Vec::new(),
+            prof_skill_state: ListState::default(),
+            prof_focus_right: false,
+            prof_active: String::new(),
+            prof_action_idx: 0,
+            prof_action_mode: false,
         })
     }
 
@@ -236,6 +255,84 @@ impl App {
                 }
             }
         }
+    }
+
+    fn build_profiles(&mut self) {
+        self.prof_active = self.db.profile_get_active().unwrap_or_else(|_| "default".into());
+        self.prof_list = self.db.profile_list_all().unwrap_or_default();
+        if !self.prof_list.is_empty() && self.prof_state.selected().is_none() {
+            self.prof_state.select(Some(0));
+            self.update_profile_skills();
+        }
+    }
+
+    fn update_profile_skills(&mut self) {
+        if let Some(sel) = self.prof_state.selected() {
+            if let Some((name, _)) = self.prof_list.get(sel) {
+                self.prof_skills = self.db.profile_get_skills(name).unwrap_or_default();
+                if !self.prof_skills.is_empty() {
+                    self.prof_skill_state.select(Some(0));
+                } else {
+                    self.prof_skill_state.select(None);
+                }
+            }
+        }
+    }
+
+    fn get_profile_actions(&self) -> Vec<&'static str> {
+        if self.prof_focus_right {
+            vec!["Remove from profile", "Back"]
+        } else {
+            vec!["Set active", "Back"]
+        }
+    }
+
+    fn execute_profile_action(&mut self) {
+        let actions = self.get_profile_actions();
+        let action = if self.prof_action_idx < actions.len() {
+            actions[self.prof_action_idx]
+        } else {
+            "Back"
+        };
+
+        match action {
+            "Set active" => {
+                if let Some(sel) = self.prof_state.selected() {
+                    if let Some((name, _)) = self.prof_list.get(sel) {
+                        let name = name.clone();
+                        match self.db.profile_set_active(&name) {
+                            Ok(_) => {
+                                self.prof_active = name.clone();
+                                self.status_msg = Some(format!("Active profile: {name}"));
+                            }
+                            Err(e) => self.status_msg = Some(format!("Error: {e}")),
+                        }
+                    }
+                }
+            }
+            "Remove from profile" => {
+                if let Some(prof_sel) = self.prof_state.selected() {
+                    if let Some((prof_name, _)) = self.prof_list.get(prof_sel).cloned() {
+                        if let Some(skill_sel) = self.prof_skill_state.selected() {
+                            if let Some(skill) = self.prof_skills.get(skill_sel) {
+                                let skill_name = skill.full_name.clone();
+                                match self.db.profile_remove_skill(&prof_name, &skill_name) {
+                                    Ok(true) => {
+                                        self.status_msg = Some(format!("Removed {skill_name} from {prof_name}"));
+                                        self.build_profiles();
+                                    }
+                                    Ok(false) => self.status_msg = Some("Not found in profile".into()),
+                                    Err(e) => self.status_msg = Some(format!("Error: {e}")),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.prof_action_mode = false;
+        self.prof_action_idx = 0;
     }
 
     fn compute_audit(&mut self) {
@@ -348,6 +445,15 @@ impl App {
                     None
                 }
             }
+            Tab::Profiles => {
+                if self.prof_focus_right {
+                    self.prof_skill_state
+                        .selected()
+                        .and_then(|i| self.prof_skills.get(i))
+                } else {
+                    None
+                }
+            }
             _ => {
                 self.list_state
                     .selected()
@@ -365,6 +471,14 @@ impl App {
                 } else {
                     move_state(&mut self.cat_state, self.categories.len(), delta);
                     self.update_cat_skills();
+                }
+            }
+            Tab::Profiles => {
+                if self.prof_focus_right {
+                    move_state(&mut self.prof_skill_state, self.prof_skills.len(), delta);
+                } else {
+                    move_state(&mut self.prof_state, self.prof_list.len(), delta);
+                    self.update_profile_skills();
                 }
             }
             Tab::Audit => {
@@ -604,6 +718,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         Tab::Categories => draw_category_view(frame, app, outer[2]),
         Tab::Audit => draw_audit_view(frame, app, outer[2]),
         Tab::Stats => draw_stats_view(frame, app, outer[2]),
+        Tab::Profiles => draw_profiles_view(frame, app, outer[2]),
     }
 
     draw_footer(frame, app, outer[3]);
@@ -891,13 +1006,138 @@ fn draw_stats_view(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
+fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let main = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(30),
+            Constraint::Percentage(35),
+            Constraint::Percentage(35),
+        ])
+        .split(area);
+
+    // Left: profile list
+    let prof_items: Vec<ListItem> = app.prof_list.iter().map(|(name, count)| {
+        let marker = if *name == app.prof_active { " *" } else { "" };
+        let style = if *name == app.prof_active {
+            Style::default().fg(Color::Green)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        ListItem::new(Line::styled(format!(" {name}{marker} ({count})"), style))
+    }).collect();
+
+    let prof_border = if !app.prof_focus_right { Color::White } else { Color::DarkGray };
+    let prof_list_widget = List::new(prof_items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(prof_border))
+                .title(format!(" Profiles ({}) ", app.prof_list.len())),
+        )
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(prof_list_widget, main[0], &mut app.prof_state);
+
+    // Middle: skills in selected profile
+    let skill_items: Vec<ListItem> = app.prof_skills.iter().map(|s| {
+        let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+        ListItem::new(Line::from(vec![
+            Span::styled(icon, Style::default().fg(color)),
+            Span::raw(format!(" {}", s.full_name)),
+        ]))
+    }).collect();
+    let skill_border = if app.prof_focus_right { Color::White } else { Color::DarkGray };
+    let skill_list_widget = List::new(skill_items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(skill_border))
+                .title(format!(" Skills ({}) ", app.prof_skills.len())),
+        )
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    frame.render_stateful_widget(skill_list_widget, main[1], &mut app.prof_skill_state);
+
+    // Right: detail or profile actions
+    let right_width = main[2].width.saturating_sub(4) as usize;
+    let detail_lines: Vec<Line> = if app.prof_action_mode {
+        let actions = app.get_profile_actions();
+        let mut lines = vec![Line::from("Select action:".to_string()), Line::from(String::new())];
+        for (i, action) in actions.iter().enumerate() {
+            let prefix = if i == app.prof_action_idx { "▸ " } else { "  " };
+            let style = if i == app.prof_action_idx {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::styled(format!("{prefix}{action}"), style));
+        }
+        if let Some(msg) = &app.status_msg {
+            lines.push(Line::from(String::new()));
+            for l in msg.lines() {
+                lines.push(Line::from(l.to_string()));
+            }
+        }
+        lines
+    } else if app.prof_focus_right {
+        // Show selected skill detail
+        build_detail_lines(app, right_width)
+    } else if let Some(sel) = app.prof_state.selected() {
+        // Show profile info
+        if let Some((name, count)) = app.prof_list.get(sel) {
+            let is_active = *name == app.prof_active;
+            let mut lines = vec![
+                Line::styled(name.clone(), Style::default().add_modifier(Modifier::BOLD)),
+                Line::from("─".repeat(right_width.min(30))),
+                Line::from(format!("Skills:  {count}")),
+                Line::from(format!("Active:  {}", if is_active { "yes" } else { "no" })),
+            ];
+            if let Some(msg) = &app.status_msg {
+                lines.push(Line::from(String::new()));
+                for l in msg.lines() {
+                    lines.push(Line::from(l.to_string()));
+                }
+            }
+            lines
+        } else {
+            vec![Line::from("No profile selected".to_string())]
+        }
+    } else {
+        let mut lines = vec![
+            Line::from("No profiles yet.".to_string()),
+            Line::from(String::new()),
+            Line::from("Create one:".to_string()),
+            Line::from("  skill-stash profile add <name> <skill>".to_string()),
+        ];
+        if let Some(msg) = &app.status_msg {
+            lines.push(Line::from(String::new()));
+            for l in msg.lines() {
+                lines.push(Line::from(l.to_string()));
+            }
+        }
+        lines
+    };
+
+    frame.render_widget(
+        Paragraph::new(detail_lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" Detail "),
+            )
+            .wrap(Wrap { trim: false }),
+        main[2],
+    );
+}
+
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = match app.mode {
         Mode::Normal => match app.tab {
-            Tab::Categories => " [q]uit  [1-5]tab  [Tab]pane  [j/k]nav  [Enter]act  [?]help ",
-            Tab::Audit => " [q]uit  [1-5]tab  [j/k]nav  [?]help ",
-            Tab::Stats => " [q]uit  [1-5]tab  [?]help ",
-            _ => " [q]uit  [1-5]tab  [/]search  [s]sort  [j/k]nav  [Enter]act  [?]help ",
+            Tab::Categories => " [q]uit  [1-6]tab  [Tab]pane  [j/k]nav  [Enter]act  [?]help ",
+            Tab::Profiles => " [q]uit  [1-6]tab  [Tab]pane  [j/k]nav  [Enter]act  [?]help ",
+            Tab::Audit => " [q]uit  [1-6]tab  [j/k]nav  [?]help ",
+            Tab::Stats => " [q]uit  [1-6]tab  [?]help ",
+            _ => " [q]uit  [1-6]tab  [/]search  [s]sort  [j/k]nav  [Enter]act  [?]help ",
         },
         Mode::Search => " Type to filter │ [Esc]done │ [Enter]accept ",
         Mode::Action => " [j/k]select  [Enter]confirm  [Esc]back ",
@@ -917,7 +1157,7 @@ fn draw_help_popup(frame: &mut Frame) {
     let help = vec![
         Line::from(""),
         Line::styled("  Navigation", Style::default().add_modifier(Modifier::BOLD)),
-        Line::from("  1-5          Switch tab (All/Installed/Categories/Audit/Stats)"),
+        Line::from("  1-6          Switch tab (All/Installed/Categories/Audit/Stats/Profiles)"),
         Line::from("  j / ↓        Move down"),
         Line::from("  k / ↑        Move up"),
         Line::from("  PgDn/Ctrl+D  Page down"),
@@ -1113,6 +1353,7 @@ fn switch_tab(app: &mut App, tab: Tab) {
         Tab::Categories => app.build_categories(),
         Tab::Audit => app.compute_audit(),
         Tab::Stats => app.compute_stats(),
+        Tab::Profiles => app.build_profiles(),
         _ => app.apply_filter(),
     }
 }
@@ -1163,6 +1404,7 @@ fn run_loop(
                         KeyCode::Char('3') => { switch_tab(app, Tab::Categories); continue; }
                         KeyCode::Char('4') => { switch_tab(app, Tab::Audit); continue; }
                         KeyCode::Char('5') => { switch_tab(app, Tab::Stats); continue; }
+                        KeyCode::Char('6') => { switch_tab(app, Tab::Profiles); continue; }
                         _ => {}
                     }
 
@@ -1237,6 +1479,63 @@ fn run_loop(
                             }
                             _ => {}
                         },
+                        Tab::Profiles => {
+                            if app.prof_action_mode {
+                                match key.code {
+                                    KeyCode::Esc => {
+                                        app.prof_action_mode = false;
+                                        app.prof_action_idx = 0;
+                                    }
+                                    KeyCode::Char('j') | KeyCode::Down => {
+                                        let len = app.get_profile_actions().len();
+                                        app.prof_action_idx = (app.prof_action_idx + 1).min(len - 1);
+                                    }
+                                    KeyCode::Char('k') | KeyCode::Up => {
+                                        app.prof_action_idx = app.prof_action_idx.saturating_sub(1);
+                                    }
+                                    KeyCode::Enter => {
+                                        let actions = app.get_profile_actions();
+                                        if actions.get(app.prof_action_idx) == Some(&"Back") {
+                                            app.prof_action_mode = false;
+                                            app.prof_action_idx = 0;
+                                        } else {
+                                            app.execute_profile_action();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                match key.code {
+                                    KeyCode::Tab => {
+                                        app.prof_focus_right = !app.prof_focus_right;
+                                    }
+                                    KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                                    KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                                    KeyCode::PageDown => app.page_selection(15, true),
+                                    KeyCode::PageUp => app.page_selection(15, false),
+                                    KeyCode::Enter => {
+                                        let has_items = if app.prof_focus_right {
+                                            !app.prof_skills.is_empty()
+                                        } else {
+                                            !app.prof_list.is_empty()
+                                        };
+                                        if has_items {
+                                            app.prof_action_mode = true;
+                                            app.prof_action_idx = 0;
+                                            app.status_msg = None;
+                                        }
+                                    }
+                                    KeyCode::Esc => {
+                                        if app.prof_focus_right {
+                                            app.prof_focus_right = false;
+                                        } else {
+                                            app.status_msg = None;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                         Tab::Audit => match key.code {
                             KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
                             KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),

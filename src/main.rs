@@ -135,6 +135,16 @@ enum Cli {
         #[arg(long)]
         verbose: bool,
     },
+    /// Pin a skill to prevent auto-update
+    Pin {
+        /// Full skill name (e.g. "react-patterns@ecc")
+        name: String,
+    },
+    /// Unpin a skill to allow auto-update again
+    Unpin {
+        /// Full skill name
+        name: String,
+    },
     /// Generate embeddings for semantic search (requires Ollama)
     Reindex,
     /// Remove unused skills (no content, never loaded)
@@ -202,6 +212,10 @@ enum Cli {
         #[arg(short, long)]
         dir: Option<String>,
     },
+    /// Detect skills with overlapping triggers or tags
+    Conflicts,
+    /// Undo the last operation (add, update, rollback)
+    Undo,
 }
 
 #[derive(Subcommand)]
@@ -282,6 +296,8 @@ async fn main() -> anyhow::Result<()> {
         Cli::Versions { name } => cli::versions(&name).await,
         Cli::Rollback { name, version } => cli::rollback(&name, version).await,
         Cli::Audit { name, verbose } => cli::audit(&name, verbose).await,
+        Cli::Pin { name } => cli::pin(&name).await,
+        Cli::Unpin { name } => cli::unpin(&name).await,
         Cli::Reindex => cli::reindex().await,
         Cli::Prune { dry_run } => cli::prune(dry_run).await,
         Cli::Sync {
@@ -304,5 +320,7 @@ async fn main() -> anyhow::Result<()> {
         Cli::Activate { name, dir } => cli::activate(&name, dir.as_deref()).await,
         Cli::Deactivate { name, dir } => cli::deactivate(&name, dir.as_deref()).await,
         Cli::Activated { dir } => cli::activated(dir.as_deref()).await,
+        Cli::Conflicts => cli::conflicts().await,
+        Cli::Undo => cli::undo().await,
     }
 }
