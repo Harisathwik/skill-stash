@@ -1172,13 +1172,13 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = match app.mode {
         Mode::Normal => match app.tab {
-            Tab::Categories | Tab::Profiles => " [q]uit  [1-6]tab  [←→]pane  [↑↓]nav  [Enter]act  [?]help ",
-            Tab::Audit => " [q]uit  [1-6]tab  [↑↓]nav  [?]help ",
-            Tab::Stats => " [q]uit  [1-6]tab  [?]help ",
-            _ => " [q]uit  [1-6]tab  [/]search  [s]ort  [↑↓]nav  [→]act  [?]help ",
+            Tab::Categories | Tab::Profiles => " q:quit  1-6:tabs  ↑↓:nav  →:enter pane  ←:back  ?:help ",
+            Tab::Audit => " q:quit  1-6:tabs  ↑↓:nav  ?:help ",
+            Tab::Stats => " q:quit  1-6:tabs  ?:help ",
+            _ => " q:quit  1-6:tabs  /:search  s:sort  ↑↓:nav  →:actions  ?:help ",
         },
-        Mode::Search => " Type to filter │ [Esc]done │ [Enter]accept ",
-        Mode::Action => " [↑↓]select  [Enter]confirm  [←]back ",
+        Mode::Search => " type to filter  Esc:done  Enter:accept ",
+        Mode::Action => " ↑↓:select  Enter:confirm  ←:back ",
         Mode::Help => " [Esc]close  [q]close ",
         Mode::ContentView => " [j/k]scroll  [PgUp/Dn]page  [g]top  [Esc]close ",
     };
@@ -1492,14 +1492,7 @@ fn run_loop(
                             _ => {}
                         },
                         Tab::Categories => match key.code {
-                            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
-                                app.cat_focus_right = !app.cat_focus_right;
-                            }
-                            KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
-                            KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
-                            KeyCode::PageDown => app.page_selection(15, true),
-                            KeyCode::PageUp => app.page_selection(15, false),
-                            KeyCode::Enter => {
+                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
                                 if !app.cat_focus_right {
                                     app.cat_focus_right = true;
                                 } else if app.selected_skill().is_some() {
@@ -1508,19 +1501,23 @@ fn run_loop(
                                     app.status_msg = None;
                                 }
                             }
-                            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
+                            KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => {
                                 if app.cat_focus_right {
                                     app.cat_focus_right = false;
                                 } else {
                                     app.status_msg = None;
                                 }
                             }
+                            KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                            KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                            KeyCode::PageDown => app.page_selection(15, true),
+                            KeyCode::PageUp => app.page_selection(15, false),
                             _ => {}
                         },
                         Tab::Profiles => {
                             if app.prof_action_mode {
                                 match key.code {
-                                    KeyCode::Esc => {
+                                    KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                                         app.prof_action_mode = false;
                                         app.prof_action_idx = 0;
                                     }
@@ -1544,26 +1541,19 @@ fn run_loop(
                                 }
                             } else {
                                 match key.code {
-                                    KeyCode::Tab => {
-                                        app.prof_focus_right = !app.prof_focus_right;
-                                    }
-                                    KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
-                                    KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
-                                    KeyCode::PageDown => app.page_selection(15, true),
-                                    KeyCode::PageUp => app.page_selection(15, false),
-                                    KeyCode::Enter => {
-                                        let has_items = if app.prof_focus_right {
-                                            !app.prof_skills.is_empty()
+                                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                                        if !app.prof_focus_right {
+                                            app.prof_focus_right = true;
                                         } else {
-                                            !app.prof_list.is_empty()
-                                        };
-                                        if has_items {
-                                            app.prof_action_mode = true;
-                                            app.prof_action_idx = 0;
-                                            app.status_msg = None;
+                                            let has_items = !app.prof_skills.is_empty() || !app.prof_list.is_empty();
+                                            if has_items {
+                                                app.prof_action_mode = true;
+                                                app.prof_action_idx = 0;
+                                                app.status_msg = None;
+                                            }
                                         }
                                     }
-                                    KeyCode::Esc => {
+                                    KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => {
                                         if app.prof_focus_right {
                                             app.prof_focus_right = false;
                                         } else {
