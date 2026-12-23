@@ -1353,18 +1353,29 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
 
 // ── Event loop ────────────────────────────────────────────
 
+fn restore_terminal() {
+    let _ = stdout().execute(LeaveAlternateScreen);
+    let _ = stdout().execute(cursor::Show);
+    let _ = disable_raw_mode();
+}
+
 pub fn run() -> anyhow::Result<()> {
     let mut app = App::new()?;
     enable_raw_mode()?;
     stdout().execute(EnterAlternateScreen)?;
     stdout().execute(terminal::Clear(terminal::ClearType::All))?;
     stdout().execute(cursor::Hide)?;
+
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore_terminal();
+        prev_hook(info);
+    }));
+
     let backend = ratatui::backend::CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
     let result = run_loop(&mut terminal, &mut app);
-    stdout().execute(cursor::Show)?;
-    disable_raw_mode()?;
-    stdout().execute(LeaveAlternateScreen)?;
+    restore_terminal();
     result
 }
 
