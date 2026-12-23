@@ -105,6 +105,8 @@ struct App {
     action_idx: usize,
     status_msg: Option<String>,
     quit: bool,
+    detail_focus: bool,
+    detail_scroll: u16,
     // Category view state
     categories: Vec<String>,
     cat_state: ListState,
@@ -162,6 +164,8 @@ impl App {
             action_idx: 0,
             status_msg: None,
             quit: false,
+            detail_focus: false,
+            detail_scroll: 0,
             categories: Vec::new(),
             cat_state: ListState::default(),
             cat_skills: Vec::new(),
@@ -487,6 +491,8 @@ impl App {
 
     fn move_selection(&mut self, delta: i32) {
         self.status_msg = None;
+        self.detail_focus = false;
+        self.detail_scroll = 0;
         match self.tab {
             Tab::Categories => {
                 if self.cat_focus_right {
@@ -836,11 +842,12 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let tab_label = app.tab.label();
+    let list_border = if app.detail_focus { Color::DarkGray } else { Color::White };
     let list = List::new(items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::DarkGray))
+                .border_style(Style::default().fg(list_border))
                 .title(format!(" {tab_label} ({}) ", app.filtered.len())),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
@@ -849,15 +856,21 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
     // Right: detail or action
     let detail_area = main[1];
     let right_width = detail_area.width.saturating_sub(4) as usize;
+    let detail_border = if app.detail_focus { Color::White } else { Color::DarkGray };
 
     let (detail_lines, detail_title, scroll) = match app.mode {
-        Mode::Action => (build_action_lines(app), " Actions ", 0),
+        Mode::Action => (build_action_lines(app), " Actions ".to_string(), 0),
         Mode::ContentView => (
             app.preview_content.lines().map(|l| Line::from(l.to_string())).collect(),
-            " Content (Esc to close) ",
+            " Content (←:close) ".to_string(),
             app.preview_scroll,
         ),
-        _ => (build_detail_lines(app, right_width), " Detail ", 0),
+        _ if app.detail_focus => (
+            build_detail_lines(app, right_width),
+            " Detail (↑↓:scroll ←:back) ".to_string(),
+            app.detail_scroll,
+        ),
+        _ => (build_detail_lines(app, right_width), " Detail ".to_string(), 0),
     };
 
     frame.render_widget(
@@ -865,7 +878,7 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::DarkGray))
+                    .border_style(Style::default().fg(detail_border))
                     .title(detail_title),
             )
             .scroll((scroll, 0))
@@ -1172,15 +1185,16 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = match app.mode {
         Mode::Normal => match app.tab {
-            Tab::Categories | Tab::Profiles => " q:quit  1-6:tabs  ↑↓:nav  →:enter pane  ←:back  ?:help ",
+            Tab::Categories | Tab::Profiles => " q:quit  1-6:tabs  Tab/→:pane  ←:back  ↑↓:nav  ?:help ",
             Tab::Audit => " q:quit  1-6:tabs  ↑↓:nav  ?:help ",
             Tab::Stats => " q:quit  1-6:tabs  ?:help ",
-            _ => " q:quit  1-6:tabs  /:search  s:sort  ↑↓:nav  →:actions  ?:help ",
+            _ if app.detail_focus => " ↑↓:scroll  ←/Tab:list  Enter:actions  ?:help ",
+            _ => " q:quit  1-6:tabs  /:search  s:sort  ↑↓:nav  Tab/→:detail  Enter:act  ?:help ",
         },
         Mode::Search => " type to filter  Esc:done  Enter:accept ",
         Mode::Action => " ↑↓:select  Enter:confirm  ←:back ",
-        Mode::Help => " [Esc]close  [q]close ",
-        Mode::ContentView => " [j/k]scroll  [PgUp/Dn]page  [g]top  [Esc]close ",
+        Mode::Help => " Esc:close  q:close ",
+        Mode::ContentView => " ↑↓:scroll  PgUp/Dn:page  g:top  ←:close ",
     };
     frame.render_widget(
         Paragraph::new(keys).style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::REVERSED)),
@@ -1448,51 +1462,79 @@ fn run_loop(
 
                     // Tab-specific keys
                     match app.tab {
-                        Tab::All | Tab::Installed => match key.code {
-                            KeyCode::Char('/') => {
-                                app.mode = Mode::Search;
-                                app.status_msg = None;
-                            }
-                            KeyCode::Char('s') => {
-                                app.sort = app.sort.next();
-                                app.apply_filter();
-                            }
-                            KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
-                            KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
-                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
-                                if app.selected_skill().is_some() {
+                        Tab::All | Tab::Installed => if app.detail_focus {
+                            match key.code {
+                                KeyCode::Char('j') | KeyCode::Down => app.detail_scroll += 1,
+                                KeyCode::Char('k') | KeyCode::Up => {
+                                    app.detail_scroll = app.detail_scroll.saturating_sub(1);
+                                }
+                                KeyCode::PageDown => app.detail_scroll += 15,
+                                KeyCode::PageUp => {
+                                    app.detail_scroll = app.detail_scroll.saturating_sub(15);
+                                }
+                                KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc | KeyCode::Tab => {
+                                    app.detail_focus = false;
+                                    app.detail_scroll = 0;
+                                }
+                                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
+                                    if app.selected_skill().is_some() => {
                                     app.mode = Mode::Action;
                                     app.action_idx = 0;
                                     app.status_msg = None;
                                 }
+                                _ => {}
                             }
-                            KeyCode::PageDown => app.page_selection(15, true),
-                            KeyCode::PageUp => app.page_selection(15, false),
-                            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                                app.page_selection(10, true);
-                            }
-                            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                                app.page_selection(10, false);
-                            }
-                            KeyCode::Char('G') | KeyCode::End => {
-                                if !app.filtered.is_empty() {
-                                    app.list_state.select(Some(app.filtered.len() - 1));
+                        } else {
+                            match key.code {
+                                KeyCode::Char('/') => {
+                                    app.mode = Mode::Search;
+                                    app.status_msg = None;
                                 }
-                            }
-                            KeyCode::Char('g') | KeyCode::Home => {
-                                if !app.filtered.is_empty() {
-                                    app.list_state.select(Some(0));
+                                KeyCode::Char('s') => {
+                                    app.sort = app.sort.next();
+                                    app.apply_filter();
                                 }
+                                KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                                KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                                KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                                    app.detail_focus = true;
+                                    app.detail_scroll = 0;
+                                }
+                                KeyCode::Enter => {
+                                    if app.selected_skill().is_some() {
+                                        app.mode = Mode::Action;
+                                        app.action_idx = 0;
+                                        app.status_msg = None;
+                                    }
+                                }
+                                KeyCode::PageDown => app.page_selection(15, true),
+                                KeyCode::PageUp => app.page_selection(15, false),
+                                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                    app.page_selection(10, true);
+                                }
+                                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                    app.page_selection(10, false);
+                                }
+                                KeyCode::Char('G') | KeyCode::End => {
+                                    if !app.filtered.is_empty() {
+                                        app.list_state.select(Some(app.filtered.len() - 1));
+                                    }
+                                }
+                                KeyCode::Char('g') | KeyCode::Home => {
+                                    if !app.filtered.is_empty() {
+                                        app.list_state.select(Some(0));
+                                    }
+                                }
+                                KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
+                                    app.search.clear();
+                                    app.status_msg = None;
+                                    app.apply_filter();
+                                }
+                                _ => {}
                             }
-                            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
-                                app.search.clear();
-                                app.status_msg = None;
-                                app.apply_filter();
-                            }
-                            _ => {}
                         },
                         Tab::Categories => match key.code {
-                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab | KeyCode::Enter => {
                                 if !app.cat_focus_right {
                                     app.cat_focus_right = true;
                                 } else if app.selected_skill().is_some() {
@@ -1541,7 +1583,7 @@ fn run_loop(
                                 }
                             } else {
                                 match key.code {
-                                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab | KeyCode::Enter => {
                                         if !app.prof_focus_right {
                                             app.prof_focus_right = true;
                                         } else {
