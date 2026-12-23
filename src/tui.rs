@@ -204,11 +204,18 @@ impl App {
 
     fn build_categories(&mut self) {
         let mut cats: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        let mut sources: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
         for (i, s) in self.skills.iter().enumerate() {
             let cat = s.category.clone().unwrap_or_else(|| "uncategorized".into());
             cats.entry(cat).or_default().push(i);
+            sources.entry(s.source_id.clone()).or_default().push(i);
         }
         self.categories = cats.keys().cloned().collect();
+        // Add a separator then sources
+        self.categories.push("── sources ──".into());
+        for src in sources.keys() {
+            self.categories.push(format!("@{src}"));
+        }
         if !self.categories.is_empty() && self.cat_state.selected().is_none() {
             self.cat_state.select(Some(0));
             self.update_cat_skills();
@@ -218,10 +225,23 @@ impl App {
     fn update_cat_skills(&mut self) {
         if let Some(sel) = self.cat_state.selected() {
             if let Some(cat) = self.categories.get(sel) {
-                self.cat_skills = self.skills.iter().enumerate()
-                    .filter(|(_, s)| s.category.as_deref().unwrap_or("uncategorized") == cat)
-                    .map(|(i, _)| i)
-                    .collect();
+                if cat == "── sources ──" {
+                    self.cat_skills = Vec::new();
+                    self.cat_skill_state.select(None);
+                    return;
+                }
+                self.cat_skills = if cat.starts_with('@') {
+                    let source = cat.strip_prefix('@').unwrap_or(cat);
+                    self.skills.iter().enumerate()
+                        .filter(|(_, s)| s.source_id == source)
+                        .map(|(i, _)| i)
+                        .collect()
+                } else {
+                    self.skills.iter().enumerate()
+                        .filter(|(_, s)| s.category.as_deref().unwrap_or("uncategorized") == cat)
+                        .map(|(i, _)| i)
+                        .collect()
+                };
                 if !self.cat_skills.is_empty() {
                     self.cat_skill_state.select(Some(0));
                 } else {
@@ -795,12 +815,17 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
         .collect();
     let tab_label = app.tab.label();
     let list_border = if app.detail_focus { Color::DarkGray } else { Color::White };
+    let list_title = if app.detail_focus {
+        format!(" {tab_label} ({}) ", app.filtered.len())
+    } else {
+        format!(" {tab_label} ({}) · ↑↓:nav Tab/→:detail /:search []:tabs q:quit ", app.filtered.len())
+    };
     let list = List::new(items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(list_border))
-                .title(format!(" {tab_label} ({}) ", app.filtered.len())),
+                .title(list_title),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(list, main[0], &mut app.list_state);
@@ -811,18 +836,18 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
     let detail_border = if app.detail_focus { Color::White } else { Color::DarkGray };
 
     let (detail_lines, detail_title, scroll) = match app.mode {
-        Mode::Action => (build_action_lines(app), " Actions ".to_string(), 0),
+        Mode::Action => (build_action_lines(app), " Actions · ↑↓:select Enter:confirm ←:back ".to_string(), 0),
         Mode::ContentView => (
             app.preview_content.lines().map(|l| Line::from(l.to_string())).collect(),
-            " Content (←:close) ".to_string(),
+            " Content · ↑↓:scroll ←:close q:quit ".to_string(),
             app.preview_scroll,
         ),
         _ if app.detail_focus => (
             build_detail_lines(app, right_width),
-            " Detail (↑↓:scroll ←:back) ".to_string(),
+            " Detail · ↑↓:scroll Enter:act ←:back q:quit ".to_string(),
             app.detail_scroll,
         ),
-        _ => (build_detail_lines(app, right_width), " Detail ".to_string(), 0),
+        _ => (build_detail_lines(app, right_width), " Detail · Tab/→:focus ".to_string(), 0),
     };
 
     frame.render_widget(
@@ -849,11 +874,21 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(area);
 
-    // Left: category list
+    // Left: category + source list
     let cat_items: Vec<ListItem> = app.categories.iter().enumerate().map(|(i, cat)| {
-        let count = app.skills.iter()
-            .filter(|s| s.category.as_deref().unwrap_or("uncategorized") == cat)
-            .count();
+        if cat == "── sources ──" {
+            return ListItem::new(Line::styled(
+                format!(" {cat}"), Style::default().fg(Color::DarkGray),
+            ));
+        }
+        let count = if cat.starts_with('@') {
+            let source = cat.strip_prefix('@').unwrap_or(cat);
+            app.skills.iter().filter(|s| s.source_id == source).count()
+        } else {
+            app.skills.iter()
+                .filter(|s| s.category.as_deref().unwrap_or("uncategorized") == cat)
+                .count()
+        };
         let style = if !app.cat_focus_right && app.cat_state.selected() == Some(i) {
             Style::default().fg(Color::White)
         } else {
@@ -866,12 +901,17 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         Color::DarkGray
     };
+    let cat_title = if !app.cat_focus_right {
+        " Categories · ↑↓:nav →:skills []:tabs q:quit ".to_string()
+    } else {
+        " Categories ".to_string()
+    };
     let cat_list = List::new(cat_items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(cat_border))
-                .title(" Categories "),
+                .title(cat_title),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(cat_list, main[0], &mut app.cat_state);
@@ -886,12 +926,17 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
         ]))
     }).collect();
     let skill_border = if app.cat_focus_right { Color::White } else { Color::DarkGray };
+    let skill_title = if app.cat_focus_right {
+        format!(" Skills ({}) · ↑↓:nav Enter:act ←:back ", app.cat_skills.len())
+    } else {
+        format!(" Skills ({}) ", app.cat_skills.len())
+    };
     let skill_list = List::new(skill_items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(skill_border))
-                .title(format!(" Skills ({}) ", app.cat_skills.len())),
+                .title(skill_title),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(skill_list, main[1], &mut app.cat_skill_state);
@@ -936,11 +981,8 @@ fn draw_audit_view(frame: &mut Frame, app: &mut App, area: Rect) {
         ]))
     }).collect();
 
-    let high_count = app.audit_findings.iter().filter(|f| f.severity == "HIGH").count();
-    let med_count = app.audit_findings.iter().filter(|f| f.severity == "MEDIUM").count();
-    let low_count = app.audit_findings.iter().filter(|f| f.severity == "LOW").count();
     let title = format!(
-        " Audit: {} flagged (H:{high_count} M:{med_count} L:{low_count}) ",
+        " Audit: {} flagged · ↑↓:nav []:tabs q:quit ",
         app.audit_findings.len()
     );
 
@@ -1003,7 +1045,7 @@ fn draw_stats_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(Color::DarkGray))
-                    .title(" Collection Stats "),
+                    .title(" Stats · []:tabs q:quit "),
             )
             .wrap(Wrap { trim: false }),
         area,
@@ -1037,7 +1079,11 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(prof_border))
-                .title(format!(" Profiles ({}) ", app.prof_list.len())),
+                .title(if !app.prof_focus_right {
+                    format!(" Profiles ({}) · ↑↓:nav →:skills []:tabs q:quit ", app.prof_list.len())
+                } else {
+                    format!(" Profiles ({}) ", app.prof_list.len())
+                }),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(prof_list_widget, main[0], &mut app.prof_state);
@@ -1056,7 +1102,11 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(skill_border))
-                .title(format!(" Skills ({}) ", app.prof_skills.len())),
+                .title(if app.prof_focus_right {
+                    format!(" Skills ({}) · ↑↓:nav Enter:act ←:back ", app.prof_skills.len())
+                } else {
+                    format!(" Skills ({}) ", app.prof_skills.len())
+                }),
         )
         .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(skill_list_widget, main[1], &mut app.prof_skill_state);
