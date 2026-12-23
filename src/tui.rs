@@ -45,32 +45,7 @@ impl Tab {
 
 // ── Sort ──────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SortMode {
-    Name,
-    QualityDesc,
-    Category,
-    Source,
-}
-
-impl SortMode {
-    fn label(self) -> &'static str {
-        match self {
-            SortMode::Name => "Name",
-            SortMode::QualityDesc => "Quality ↓",
-            SortMode::Category => "Category",
-            SortMode::Source => "Source",
-        }
-    }
-    fn next(self) -> Self {
-        match self {
-            SortMode::Name => SortMode::QualityDesc,
-            SortMode::QualityDesc => SortMode::Category,
-            SortMode::Category => SortMode::Source,
-            SortMode::Source => SortMode::Name,
-        }
-    }
-}
+// Sort is always by name (alphabetical)
 
 // ── Mode ──────────────────────────────────────────────────
 
@@ -101,7 +76,6 @@ struct App {
     search: String,
     mode: Mode,
     tab: Tab,
-    sort: SortMode,
     action_idx: usize,
     status_msg: Option<String>,
     quit: bool,
@@ -160,7 +134,6 @@ impl App {
             search: String::new(),
             mode: Mode::Normal,
             tab: Tab::All,
-            sort: SortMode::Name,
             action_idx: 0,
             status_msg: None,
             quit: false,
@@ -220,33 +193,13 @@ impl App {
             });
         }
 
-        self.apply_sort();
+        let skills = &self.skills;
+        self.filtered.sort_by(|&a, &b| skills[a].full_name.cmp(&skills[b].full_name));
         self.list_state.select(if self.filtered.is_empty() {
             None
         } else {
             Some(0)
         });
-    }
-
-    fn apply_sort(&mut self) {
-        let skills = &self.skills;
-        match self.sort {
-            SortMode::Name => self.filtered.sort_by(|&a, &b| {
-                skills[a].full_name.cmp(&skills[b].full_name)
-            }),
-            SortMode::QualityDesc => self.filtered.sort_by(|&a, &b| {
-                skills[b].quality_score.cmp(&skills[a].quality_score)
-            }),
-            SortMode::Category => self.filtered.sort_by(|&a, &b| {
-                let ca = skills[a].category.as_deref().unwrap_or("~");
-                let cb = skills[b].category.as_deref().unwrap_or("~");
-                ca.cmp(cb).then_with(|| skills[a].full_name.cmp(&skills[b].full_name))
-            }),
-            SortMode::Source => self.filtered.sort_by(|&a, &b| {
-                skills[a].source_id.cmp(&skills[b].source_id)
-                    .then_with(|| skills[a].full_name.cmp(&skills[b].full_name))
-            }),
-        }
     }
 
     fn build_categories(&mut self) {
@@ -808,10 +761,9 @@ fn draw_top_bar(frame: &mut Frame, app: &App, area: Rect) {
     );
     frame.render_widget(
         Paragraph::new(format!(
-            " {} total │ {} shown │ Sort: {} ",
+            " {} total │ {} shown ",
             app.skills.len(),
             app.filtered.len(),
-            app.sort.label(),
         ))
         .block(
             Block::default()
@@ -1185,11 +1137,11 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = match app.mode {
         Mode::Normal => match app.tab {
-            Tab::Categories | Tab::Profiles => " q:quit  1-6:tabs  Tab/→:pane  ←:back  ↑↓:nav  ?:help ",
-            Tab::Audit => " q:quit  1-6:tabs  ↑↓:nav  ?:help ",
-            Tab::Stats => " q:quit  1-6:tabs  ?:help ",
+            Tab::Categories | Tab::Profiles => " q:quit  []:tabs  Tab/→:pane  ←:back  ↑↓:nav  ?:help ",
+            Tab::Audit => " q:quit  []:tabs  ↑↓:nav  ?:help ",
+            Tab::Stats => " q:quit  []:tabs  ?:help ",
             _ if app.detail_focus => " ↑↓:scroll  ←/Tab:list  Enter:actions  ?:help ",
-            _ => " q:quit  1-6:tabs  /:search  s:sort  ↑↓:nav  Tab/→:detail  Enter:act  ?:help ",
+            _ => " q:quit  []:tabs  /:search  ↑↓:nav  Tab/→:detail  Enter:act  ?:help ",
         },
         Mode::Search => " type to filter  Esc:done  Enter:accept ",
         Mode::Action => " ↑↓:select  Enter:confirm  ←:back ",
@@ -1220,7 +1172,7 @@ fn draw_help_popup(frame: &mut Frame) {
         Line::from(""),
         Line::styled("  Actions", Style::default().add_modifier(Modifier::BOLD)),
         Line::from("  /            Search / filter skills"),
-        Line::from("  s            Cycle sort mode"),
+        Line::from("  [/]          Cycle through tabs"),
         Line::from("  Enter        Open action menu"),
         Line::from("  Esc          Close / clear filter"),
         Line::from("  q            Quit"),
@@ -1457,6 +1409,18 @@ fn run_loop(
                         KeyCode::Char('4') => { switch_tab(app, Tab::Audit); continue; }
                         KeyCode::Char('5') => { switch_tab(app, Tab::Stats); continue; }
                         KeyCode::Char('6') => { switch_tab(app, Tab::Profiles); continue; }
+                        KeyCode::Char(']') => {
+                            let idx = TABS.iter().position(|&t| t == app.tab).unwrap_or(0);
+                            let next = TABS[(idx + 1) % TABS.len()];
+                            switch_tab(app, next);
+                            continue;
+                        }
+                        KeyCode::Char('[') => {
+                            let idx = TABS.iter().position(|&t| t == app.tab).unwrap_or(0);
+                            let prev = TABS[(idx + TABS.len() - 1) % TABS.len()];
+                            switch_tab(app, prev);
+                            continue;
+                        }
                         _ => {}
                     }
 
@@ -1489,10 +1453,6 @@ fn run_loop(
                                 KeyCode::Char('/') => {
                                     app.mode = Mode::Search;
                                     app.status_msg = None;
-                                }
-                                KeyCode::Char('s') => {
-                                    app.sort = app.sort.next();
-                                    app.apply_filter();
                                 }
                                 KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
                                 KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
@@ -1770,11 +1730,10 @@ mod tests {
     }
 
     #[test]
-    fn test_sort_modes_cycle() {
-        assert_eq!(SortMode::Name.next(), SortMode::QualityDesc);
-        assert_eq!(SortMode::QualityDesc.next(), SortMode::Category);
-        assert_eq!(SortMode::Category.next(), SortMode::Source);
-        assert_eq!(SortMode::Source.next(), SortMode::Name);
+    fn test_tab_cycling() {
+        assert_eq!(Tab::All.label(), "All");
+        let idx = TABS.iter().position(|&t| t == Tab::All).unwrap();
+        assert_eq!(TABS[(idx + 1) % TABS.len()], Tab::Installed);
     }
 
     #[test]
