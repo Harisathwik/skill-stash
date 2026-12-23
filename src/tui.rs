@@ -1171,14 +1171,13 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = match app.mode {
         Mode::Normal => match app.tab {
-            Tab::Categories => " [q]uit  [1-6]tab  [Tab]pane  [j/k]nav  [Enter]act  [?]help ",
-            Tab::Profiles => " [q]uit  [1-6]tab  [Tab]pane  [j/k]nav  [Enter]act  [?]help ",
-            Tab::Audit => " [q]uit  [1-6]tab  [j/k]nav  [?]help ",
+            Tab::Categories | Tab::Profiles => " [q]uit  [1-6]tab  [←→]pane  [↑↓]nav  [Enter]act  [?]help ",
+            Tab::Audit => " [q]uit  [1-6]tab  [↑↓]nav  [?]help ",
             Tab::Stats => " [q]uit  [1-6]tab  [?]help ",
-            _ => " [q]uit  [1-6]tab  [/]search  [s]sort  [j/k]nav  [Enter]act  [?]help ",
+            _ => " [q]uit  [1-6]tab  [/]search  [s]ort  [↑↓]nav  [→]act  [?]help ",
         },
         Mode::Search => " Type to filter │ [Esc]done │ [Enter]accept ",
-        Mode::Action => " [j/k]select  [Enter]confirm  [Esc]back ",
+        Mode::Action => " [↑↓]select  [Enter]confirm  [←]back ",
         Mode::Help => " [Esc]close  [q]close ",
         Mode::ContentView => " [j/k]scroll  [PgUp/Dn]page  [g]top  [Esc]close ",
     };
@@ -1446,6 +1445,13 @@ fn run_loop(
                             }
                             KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
                             KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                            KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => {
+                                if app.selected_skill().is_some() {
+                                    app.mode = Mode::Action;
+                                    app.action_idx = 0;
+                                    app.status_msg = None;
+                                }
+                            }
                             KeyCode::PageDown => app.page_selection(15, true),
                             KeyCode::PageUp => app.page_selection(15, false),
                             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1464,14 +1470,7 @@ fn run_loop(
                                     app.list_state.select(Some(0));
                                 }
                             }
-                            KeyCode::Enter => {
-                                if app.selected_skill().is_some() {
-                                    app.mode = Mode::Action;
-                                    app.action_idx = 0;
-                                    app.status_msg = None;
-                                }
-                            }
-                            KeyCode::Esc => {
+                            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                                 app.search.clear();
                                 app.status_msg = None;
                                 app.apply_filter();
@@ -1479,7 +1478,7 @@ fn run_loop(
                             _ => {}
                         },
                         Tab::Categories => match key.code {
-                            KeyCode::Tab => {
+                            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
                                 app.cat_focus_right = !app.cat_focus_right;
                             }
                             KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
@@ -1495,7 +1494,7 @@ fn run_loop(
                                     app.status_msg = None;
                                 }
                             }
-                            KeyCode::Esc => {
+                            KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                                 if app.cat_focus_right {
                                     app.cat_focus_right = false;
                                 } else {
@@ -1584,7 +1583,7 @@ fn run_loop(
                     _ => {}
                 },
                 Mode::Action => match key.code {
-                    KeyCode::Esc => {
+                    KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
                         app.mode = Mode::Normal;
                         app.action_idx = 0;
                     }
