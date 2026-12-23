@@ -55,16 +55,17 @@ skill-stash reindex
 - **Temporary loading** — `load_skill` returns content for one conversation only
 - **GitHub install** — download SKILL.md from any GitHub URL with auto-frontmatter extraction
 - **Sanitizer** — strips 11 prompt injection patterns (system tags, ChatML, Llama, tool-call XML, role injection, zero-width chars)
+- **Security audit** — `audit` command flags injection patterns with HIGH/MEDIUM/LOW severity; `scan` for SkillSpector risk scoring
+- **Skill versioning** — SHA-256 content hashes, automatic version history on update, rollback to any previous version
 - **Quality scoring** — auto-scores 0-100 on add based on metadata completeness
-- **Auto-tagging** — extracts tags from name/description keywords, triggers from "Use when..." patterns
-- **Usage tracking** — logs searches, loads, installs; `usage` command shows patterns
+- **TUI dashboard** — terminal UI with 5 tabs (All, Installed, Categories, Audit, Stats), sort cycling, content preview
 - **Config activation** — merge skill configs (MCP, settings, hooks) into projects
-- **Categories** — auto-categorizes skills into 9 domains (security, ai, dev, ops, etc.)
-- **Component types** — distinguishes skills from hooks, agents, templates
+- **Git sync** — `sync` imports/exports SKILL.md files for cross-machine skill sharing via git
+- **Project declarations** — `.skill-stash.json` declares required skills; `init` installs them (like `npm install`)
+- **Profiles** — group skills by use case (work, research, personal); `session` shows active profile
+- **Categories + topics** — auto-categorizes into 9 domains with multi-topic tagging
 - **Starter packs** — 30 curated skills across 6 categories, embedded in the binary
-- **Import/export** — JSON format for sharing collections
-- **Health check** — DB integrity, schema, FTS index verification
-- **Bug reports** — `bug-report` command auto-collects diagnostics
+- **Import/export** — JSON or Agent Skills Discovery v0.2.0 format
 
 ## MCP tools (5)
 
@@ -76,27 +77,37 @@ skill-stash reindex
 | `remove_skill` | Delete a skill from the collection |
 | `collection_stats` | Total count, content count, embedding count, avg quality |
 
-## CLI commands (17)
+## CLI commands (27)
 
 | Command | Description |
 |---------|-------------|
 | `serve` | Start MCP stdio server (spawned by agent) |
+| `setup` | One-time setup — register MCP server + load starter packs |
 | `search <query>` | Search by keyword + semantic similarity |
 | `list` | List all skills |
 | `add <source>` | Add from GitHub URL, local file, or name |
 | `remove <name>` | Remove a skill |
-| `stats` | Collection overview — counts, quality, sources, embeddings, DB size |
-| `export` | Export collection as JSON (pipe to file) |
+| `update [name]` | Check for upstream changes (SHA-256 compare, --dry-run) |
+| `audit [name]` | Run sanitizer in report mode — flag injection patterns |
+| `scan <name>` | SkillSpector external security risk scoring |
+| `versions <name>` | Show version history for a skill |
+| `rollback <name> <ver>` | Restore a previous version |
+| `tui` | Terminal dashboard with tabs, search, audit, stats |
+| `sync <path>` | Import/export SKILL.md files for git-backed sync |
+| `init [dir]` | Install skills from `.skill-stash.json` project declarations |
+| `profile` | Manage profiles (list/show/add/remove/use/active) |
+| `session` | Show skills for active profile |
+| `recommend [path]` | Suggest skills based on project tech stack |
+| `activate <name>` | Merge a skill's config into a project |
+| `deactivate <name>` | Remove a skill's config from a project |
+| `activated` | List activated skills in current project |
+| `stats` | Collection overview — counts, quality, sources |
+| `export` | Export as JSON or Agent Skills Discovery format |
 | `import <file>` | Import skills from JSON file |
-| `health` | Database health check |
 | `load-pack <name>` | Load a starter pack (or "all") |
-| `usage` | Show usage patterns: most-loaded, recent activity |
-| `bug-report` | Generate diagnostic report with version, OS, DB stats |
+| `health` | Database integrity check |
 | `reindex` | Generate semantic embeddings via Ollama |
 | `prune [--dry-run]` | Remove unused skills |
-| `activate <name>` | Activate a skill's config in a project |
-| `deactivate <name>` | Deactivate a skill's config |
-| `activated` | List activated skills in current project |
 
 ## Security
 
@@ -123,7 +134,7 @@ Warnings are prepended to content so the agent sees what was removed.
 - **SQLite + FTS5** with BM25 ranking, WAL mode, bundled (no system SQLite needed)
 - **Ollama embeddings** for semantic search (optional, graceful fallback to BM25)
 - **rmcp** (Anthropic's MCP SDK) — stdio transport, spawns with session, dies with session
-- **9 source modules**: db, mcp, cli, fetch, sanitize, embed, packs, merge, main
+- **12 source modules**: db, mcp, cli, fetch, sanitize, embed, packs, merge, tui, interactive, recommend, main
 
 All state lives in `~/.skill-stash/skills.db`. Embeddings in `skill_embeddings` table.
 

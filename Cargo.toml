@@ -1,6 +1,6 @@
 [package]
 name = "skill-stash"
-version = "0.5.0"
+version = "1.0.0"
 edition = "2021"
 description = "Personal skill library for AI agents — collect, discover, and load skills on demand via MCP"
 license = "MIT"
