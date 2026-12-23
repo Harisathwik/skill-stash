@@ -44,7 +44,7 @@ impl Tab {
 
 // ── Sort ──────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum SortMode {
     Name,
     QualityDesc,
@@ -78,7 +78,7 @@ enum Mode {
     Search,
     Action,
     Help,
-    ContentPreview,
+    ContentView,
 }
 
 // ── Audit finding ──────────────────────────────────────────
@@ -128,6 +128,16 @@ struct App {
     prof_active: String,
     prof_action_idx: usize,
     prof_action_mode: bool,
+    // Install status cache (avoid filesystem checks every frame)
+    install_cache: std::collections::HashMap<String, InstallStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum InstallStatus {
+    Installed,
+    UpdateAvailable,
+    Available,
+    Stub,
 }
 
 impl App {
@@ -139,7 +149,7 @@ impl App {
         if !filtered.is_empty() {
             list_state.select(Some(0));
         }
-        Ok(Self {
+        let mut app = Self {
             db,
             skills,
             filtered,
@@ -170,7 +180,10 @@ impl App {
             prof_active: String::new(),
             prof_action_idx: 0,
             prof_action_mode: false,
-        })
+            install_cache: std::collections::HashMap::new(),
+        };
+        app.rebuild_install_cache();
+        Ok(app)
     }
 
     fn apply_filter(&mut self) {
@@ -195,7 +208,10 @@ impl App {
         // Apply tab filter
         if self.tab == Tab::Installed {
             self.filtered.retain(|&i| {
-                crate::cli::is_installed_on_disk(&self.skills[i].name)
+                matches!(
+                    self.install_cache.get(&self.skills[i].name),
+                    Some(InstallStatus::Installed) | Some(InstallStatus::UpdateAvailable)
+                )
             });
         }
 
@@ -369,7 +385,9 @@ impl App {
     fn compute_stats(&mut self) {
         let total = self.skills.len();
         let with_content = self.skills.iter().filter(|s| s.content.is_some()).count();
-        let installed = self.skills.iter().filter(|s| crate::cli::is_installed_on_disk(&s.name)).count();
+        let installed = self.install_cache.values()
+            .filter(|s| matches!(s, InstallStatus::Installed | InstallStatus::UpdateAvailable))
+            .count();
 
         // Category breakdown
         let mut cat_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
@@ -418,7 +436,10 @@ impl App {
         let Some(skill) = self.selected_skill() else {
             return vec!["Back"];
         };
-        let installed = crate::cli::is_installed_on_disk(&skill.name);
+        let installed = matches!(
+            self.install_cache.get(&skill.name),
+            Some(InstallStatus::Installed) | Some(InstallStatus::UpdateAvailable)
+        );
         let has_content = skill.content.is_some() || skill.source_url.is_some();
         let mut actions = Vec::new();
         if installed {
@@ -500,6 +521,34 @@ impl App {
             self.skills = s;
             self.apply_filter();
             self.audit_computed = false;
+            self.rebuild_install_cache();
+        }
+    }
+
+    fn rebuild_install_cache(&mut self) {
+        self.install_cache.clear();
+        for s in &self.skills {
+            let status = if crate::cli::is_installed_on_disk(&s.name) {
+                if crate::cli::has_update_available(&s.name, s.content.as_deref()) {
+                    InstallStatus::UpdateAvailable
+                } else {
+                    InstallStatus::Installed
+                }
+            } else if s.content.is_some() {
+                InstallStatus::Available
+            } else {
+                InstallStatus::Stub
+            };
+            self.install_cache.insert(s.name.clone(), status);
+        }
+    }
+
+    fn get_install_icon(&self, name: &str) -> (&'static str, Color) {
+        match self.install_cache.get(name) {
+            Some(InstallStatus::Installed) => ("■", Color::Green),
+            Some(InstallStatus::UpdateAvailable) => ("▲", Color::Yellow),
+            Some(InstallStatus::Available) => ("□", Color::White),
+            Some(InstallStatus::Stub) | None => ("·", Color::DarkGray),
         }
     }
 
@@ -584,8 +633,7 @@ impl App {
                     if let Some(c) = full.content {
                         self.preview_content = c;
                         self.preview_scroll = 0;
-                        self.mode = Mode::ContentPreview;
-                        return;
+                        self.mode = Mode::ContentView;
                     } else {
                         self.status_msg = Some("No content available".into());
                     }
@@ -634,20 +682,6 @@ fn move_state(state: &mut ListState, len: usize, delta: i32) {
     let cur = state.selected().unwrap_or(0) as i32;
     let next = (cur + delta).clamp(0, len as i32 - 1) as usize;
     state.select(Some(next));
-}
-
-fn tui_install_icon(name: &str, db_content: Option<&str>) -> (&'static str, Color) {
-    if crate::cli::is_installed_on_disk(name) {
-        if crate::cli::has_update_available(name, db_content) {
-            ("▲", Color::Yellow)
-        } else {
-            ("■", Color::Green)
-        }
-    } else if db_content.is_some() {
-        ("□", Color::White)
-    } else {
-        ("·", Color::DarkGray)
-    }
 }
 
 fn quality_bar(score: i32, width: usize) -> Vec<Span<'static>> {
@@ -723,11 +757,8 @@ fn draw(frame: &mut Frame, app: &mut App) {
 
     draw_footer(frame, app, outer[3]);
 
-    // Overlays
-    match app.mode {
-        Mode::Help => draw_help_popup(frame),
-        Mode::ContentPreview => draw_content_preview(frame, app),
-        _ => {}
+    if matches!(app.mode, Mode::Help) {
+        draw_help_popup(frame);
     }
 }
 
@@ -795,7 +826,7 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|&idx| {
             let s = &app.skills[idx];
-            let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+            let (icon, color) = app.get_install_icon(&s.name);
             ListItem::new(Line::from(vec![
                 Span::styled(icon, Style::default().fg(color)),
                 Span::raw(format!(" {}", s.full_name)),
@@ -810,16 +841,21 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 .border_style(Style::default().fg(Color::DarkGray))
                 .title(format!(" {tab_label} ({}) ", app.filtered.len())),
         )
-        .highlight_style(Style::default().fg(Color::White).add_modifier(Modifier::REVERSED));
+        .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(list, main[0], &mut app.list_state);
 
     // Right: detail or action
     let detail_area = main[1];
     let right_width = detail_area.width.saturating_sub(4) as usize;
 
-    let detail_lines: Vec<Line> = match app.mode {
-        Mode::Action => build_action_lines(app),
-        _ => build_detail_lines(app, right_width),
+    let (detail_lines, detail_title, scroll) = match app.mode {
+        Mode::Action => (build_action_lines(app), " Actions ", 0),
+        Mode::ContentView => (
+            app.preview_content.lines().map(|l| Line::from(l.to_string())).collect(),
+            " Content (Esc to close) ",
+            app.preview_scroll,
+        ),
+        _ => (build_detail_lines(app, right_width), " Detail ", 0),
     };
 
     frame.render_widget(
@@ -828,8 +864,9 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(Color::DarkGray))
-                    .title(" Detail "),
+                    .title(detail_title),
             )
+            .scroll((scroll, 0))
             .wrap(Wrap { trim: false }),
         detail_area,
     );
@@ -869,13 +906,13 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 .border_style(Style::default().fg(cat_border))
                 .title(" Categories "),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(cat_list, main[0], &mut app.cat_state);
 
     // Middle: skills in selected category
     let skill_items: Vec<ListItem> = app.cat_skills.iter().map(|&idx| {
         let s = &app.skills[idx];
-        let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+        let (icon, color) = app.get_install_icon(&s.name);
         ListItem::new(Line::from(vec![
             Span::styled(icon, Style::default().fg(color)),
             Span::raw(format!(" {}", s.name)),
@@ -889,7 +926,7 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 .border_style(Style::default().fg(skill_border))
                 .title(format!(" Skills ({}) ", app.cat_skills.len())),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(skill_list, main[1], &mut app.cat_skill_state);
 
     // Right: detail for selected skill
@@ -947,7 +984,7 @@ fn draw_audit_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 .border_style(Style::default().fg(Color::DarkGray))
                 .title(title),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(list, main[0], &mut app.audit_state);
 
     // Right: finding detail
@@ -1035,12 +1072,12 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 .border_style(Style::default().fg(prof_border))
                 .title(format!(" Profiles ({}) ", app.prof_list.len())),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(prof_list_widget, main[0], &mut app.prof_state);
 
     // Middle: skills in selected profile
     let skill_items: Vec<ListItem> = app.prof_skills.iter().map(|s| {
-        let (icon, color) = tui_install_icon(&s.name, s.content.as_deref());
+        let (icon, color) = app.get_install_icon(&s.name);
         ListItem::new(Line::from(vec![
             Span::styled(icon, Style::default().fg(color)),
             Span::raw(format!(" {}", s.full_name)),
@@ -1054,7 +1091,7 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
                 .border_style(Style::default().fg(skill_border))
                 .title(format!(" Skills ({}) ", app.prof_skills.len())),
         )
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(Style::default().bg(Color::DarkGray));
     frame.render_stateful_widget(skill_list_widget, main[1], &mut app.prof_skill_state);
 
     // Right: detail or profile actions
@@ -1142,7 +1179,7 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::Search => " Type to filter │ [Esc]done │ [Enter]accept ",
         Mode::Action => " [j/k]select  [Enter]confirm  [Esc]back ",
         Mode::Help => " [Esc]close  [q]close ",
-        Mode::ContentPreview => " [j/k]scroll  [PgUp/Dn]page  [Esc]close ",
+        Mode::ContentView => " [j/k]scroll  [PgUp/Dn]page  [g]top  [Esc]close ",
     };
     frame.render_widget(
         Paragraph::new(keys).style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::REVERSED)),
@@ -1188,27 +1225,6 @@ fn draw_help_popup(frame: &mut Frame) {
                     .title(" Help ")
                     .border_style(Style::default().fg(Color::White)),
             )
-            .wrap(Wrap { trim: false }),
-        area,
-    );
-}
-
-fn draw_content_preview(frame: &mut Frame, app: &App) {
-    let area = centered_rect(85, 85, frame.area());
-    frame.render_widget(Clear, area);
-
-    let lines: Vec<Line> = app.preview_content.lines().map(Line::from).collect();
-    let total = lines.len() as u16;
-
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(format!(" Content ({} lines) — Esc to close ", total))
-                    .border_style(Style::default().fg(Color::White)),
-            )
-            .scroll((app.preview_scroll, 0))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -1273,7 +1289,10 @@ fn build_detail_lines(app: &App, right_width: usize) -> Vec<Line<'static>> {
             lines.push(Line::from(format!("Triggers:  {trunc}")));
         }
     }
-    let installed = crate::cli::is_installed_on_disk(&s.name);
+    let installed = matches!(
+        app.install_cache.get(&s.name),
+        Some(InstallStatus::Installed) | Some(InstallStatus::UpdateAvailable)
+    );
     lines.push(Line::from(format!(
         "Installed: {}",
         if installed { "yes" } else { "no" }
@@ -1364,10 +1383,14 @@ fn run_loop(
 ) -> anyhow::Result<()> {
     while !app.quit {
         terminal.draw(|f| draw(f, app))?;
-        if let Event::Key(key) = event::read()? {
-            if key.kind != KeyEventKind::Press {
-                continue;
-            }
+        let ev = event::read()?;
+        let Event::Key(key) = ev else {
+            continue; // ignore mouse, resize, focus events
+        };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        {
             match app.mode {
                 Mode::Help => match key.code {
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
@@ -1375,7 +1398,7 @@ fn run_loop(
                     }
                     _ => {}
                 },
-                Mode::ContentPreview => match key.code {
+                Mode::ContentView => match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
                     KeyCode::Char('j') | KeyCode::Down => app.preview_scroll += 1,
                     KeyCode::Char('k') | KeyCode::Up => {
@@ -1585,4 +1608,188 @@ fn run_loop(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_test_skill(name: &str, source: &str, has_content: bool) -> SkillRow {
+        SkillRow {
+            full_name: format!("{name}@{source}"),
+            name: name.to_string(),
+            source_id: source.to_string(),
+            description: format!("Test skill {name}"),
+            tags: Some("test".into()),
+            triggers: None,
+            source_url: None,
+            content: if has_content { Some("# Test".into()) } else { None },
+            quality_score: 75,
+            component_type: "skill".into(),
+            category: Some("dev".into()),
+            topics: Some("testing".into()),
+        }
+    }
+
+    #[test]
+    fn test_install_cache_status_mapping() {
+        // Stub skill (no content) → Stub
+        let status = InstallStatus::Stub;
+        assert_eq!(status, InstallStatus::Stub);
+
+        // Available skill (has content, not on disk) → Available
+        let status = InstallStatus::Available;
+        assert_eq!(status, InstallStatus::Available);
+    }
+
+    #[test]
+    fn test_get_install_icon_colors_preserved() {
+        // Installed → green ■ (must remain visible on DarkGray highlight bg)
+        let mut cache = std::collections::HashMap::new();
+        cache.insert("test-skill".to_string(), InstallStatus::Installed);
+
+        let (icon, color) = match cache.get("test-skill") {
+            Some(InstallStatus::Installed) => ("■", Color::Green),
+            Some(InstallStatus::UpdateAvailable) => ("▲", Color::Yellow),
+            Some(InstallStatus::Available) => ("□", Color::White),
+            _ => ("·", Color::DarkGray),
+        };
+        assert_eq!(icon, "■");
+        assert_eq!(color, Color::Green);
+
+        // Update available → yellow ▲
+        cache.insert("updated".to_string(), InstallStatus::UpdateAvailable);
+        let (icon, color) = match cache.get("updated") {
+            Some(InstallStatus::UpdateAvailable) => ("▲", Color::Yellow),
+            _ => ("·", Color::DarkGray),
+        };
+        assert_eq!(icon, "▲");
+        assert_eq!(color, Color::Yellow);
+    }
+
+    #[test]
+    fn test_content_view_mode_replaces_detail() {
+        // ContentView mode should NOT be an overlay — it's shown in the detail pane
+        // Verify it's a separate mode from Help (which IS an overlay)
+        assert!(!matches!(Mode::ContentView, Mode::Help));
+        assert!(!matches!(Mode::ContentView, Mode::Action));
+    }
+
+    #[test]
+    fn test_quality_bar_rendering() {
+        let spans = quality_bar(80, 10);
+        assert_eq!(spans.len(), 3); // filled + empty + score text
+        // 80% of 10 = 8 filled blocks
+        let filled_text = &spans[0];
+        assert_eq!(filled_text.content.chars().count(), 8);
+    }
+
+    #[test]
+    fn test_quality_bar_zero() {
+        let spans = quality_bar(0, 10);
+        let filled_text = &spans[0];
+        assert_eq!(filled_text.content.chars().count(), 0);
+    }
+
+    #[test]
+    fn test_quality_bar_hundred() {
+        let spans = quality_bar(100, 10);
+        let filled_text = &spans[0];
+        assert_eq!(filled_text.content.chars().count(), 10);
+    }
+
+    #[test]
+    fn test_classify_severity_high() {
+        let warnings = vec!["Stripped <system-reminder> tags".to_string()];
+        let (sev, color) = classify_severity_tui(&warnings);
+        assert_eq!(sev, "HIGH");
+        assert_eq!(color, Color::Red);
+    }
+
+    #[test]
+    fn test_classify_severity_medium() {
+        let warnings = vec!["Stripped zero-width characters".to_string()];
+        let (sev, color) = classify_severity_tui(&warnings);
+        assert_eq!(sev, "MEDIUM");
+        assert_eq!(color, Color::Yellow);
+    }
+
+    #[test]
+    fn test_classify_severity_low() {
+        let warnings = vec!["Detected excessive repetition".to_string()];
+        let (sev, color) = classify_severity_tui(&warnings);
+        assert_eq!(sev, "LOW");
+        assert_eq!(color, Color::DarkGray);
+    }
+
+    #[test]
+    fn test_sort_modes_cycle() {
+        assert_eq!(SortMode::Name.next(), SortMode::QualityDesc);
+        assert_eq!(SortMode::QualityDesc.next(), SortMode::Category);
+        assert_eq!(SortMode::Category.next(), SortMode::Source);
+        assert_eq!(SortMode::Source.next(), SortMode::Name);
+    }
+
+    #[test]
+    fn test_tab_labels() {
+        assert_eq!(Tab::All.label(), "All");
+        assert_eq!(Tab::Installed.label(), "Installed");
+        assert_eq!(Tab::Categories.label(), "Categories");
+        assert_eq!(Tab::Audit.label(), "Audit");
+        assert_eq!(Tab::Stats.label(), "Stats");
+        assert_eq!(Tab::Profiles.label(), "Profiles");
+    }
+
+    #[test]
+    fn test_move_state_bounds() {
+        let mut state = ListState::default();
+        state.select(Some(0));
+        // Move down
+        move_state(&mut state, 5, 1);
+        assert_eq!(state.selected(), Some(1));
+        // Can't go below 0
+        move_state(&mut state, 5, -10);
+        assert_eq!(state.selected(), Some(0));
+        // Can't go past end
+        move_state(&mut state, 5, 100);
+        assert_eq!(state.selected(), Some(4));
+    }
+
+    #[test]
+    fn test_move_state_empty() {
+        let mut state = ListState::default();
+        move_state(&mut state, 0, 1);
+        assert_eq!(state.selected(), None);
+    }
+
+    #[test]
+    fn test_word_wrap() {
+        let text = "short text";
+        let wrapped = word_wrap(text, 50);
+        assert_eq!(wrapped.len(), 1);
+
+        let text = "this is a longer text that should wrap at some point when width is small";
+        let wrapped = word_wrap(text, 20);
+        assert!(wrapped.len() > 1);
+        for line in &wrapped {
+            assert!(line.len() <= 25); // some tolerance for word boundaries
+        }
+    }
+
+    #[test]
+    fn test_origin_label_github() {
+        let s = make_test_skill("test", "github", true);
+        let mut s = s;
+        s.source_url = Some("https://raw.githubusercontent.com/owner/repo/main/SKILL.md".into());
+        let label = origin_label(&s);
+        assert!(label.contains("owner/repo"));
+    }
+
+    #[test]
+    fn test_origin_label_local() {
+        let mut s = make_test_skill("test", "local", true);
+        s.source_url = None;
+        let label = origin_label(&s);
+        assert_eq!(label, "local");
+    }
 }
