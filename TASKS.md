@@ -73,10 +73,10 @@
 
 ## Backlog — build when users ask or daily use reveals the need
 - [ ] Hierarchical subskills: name/subskill@source
-- [ ] Skill pinning: prevent auto-update
-- [ ] Undo: operation_log table, `undo` subcommand
+- [x] Skill pinning: `pin`/`unpin` commands, pinned skills excluded from `update`
+- [x] Undo: `undo` subcommand reverses last operation from operation_log
 - [ ] Deprecation detection: warn on deprecated skills
-- [ ] Conflict detection: warn when two loaded skills overlap
+- [x] Conflict detection: `conflicts` command finds overlapping skills by shared tags/triggers
 - [ ] Storage quota: track disk usage, configurable limit
 - [x] Project .skill-stash.json: `init` reads declarations, `init --generate` creates from activated
 - [ ] "Used together" recommendations
@@ -85,7 +85,7 @@
 - [ ] Shareable URL/snippet export
 - [x] Ratatui TUI dashboard — `skill-stash tui` command, collection browser
 - [ ] CPUI native GUI (Phase 2, after TUI) — CPU-only Rust GUI, no GPU needed, runs on Atlas ARM64. 120+ widgets, accessibility, immediate-mode like Ratatui. DEEIX-AI/cpui (2.3K stars, Apache-2.0). Reference: Winc editor (4.2K stars) proves it handles complex UI. Replaces GPUI in the roadmap — GPUI dropped (needs GPU, won't run on Atlas).
-- [ ] Auto-generate SKILL.md on `skill-stash add` — extract triggers, usage, description from README/docs. Inspired by CLI-Anything's auto-gen pattern
+- [x] Auto-generate SKILL.md on `skill-stash add name@source` — creates template with frontmatter when no file exists
 - [ ] Starter pack: desktop app skills — curate Blender/GIMP/etc CLI wrappers as SS skills for users who automate desktop apps
 - [x] Git-backed cross-machine sync: `sync <path>` imports SKILL.md files, `sync --export <path>` dumps as files
 
