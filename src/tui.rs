@@ -1,6 +1,6 @@
 use crate::db::{Database, SkillRow};
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{self, DisableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers},
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     ExecutableCommand,
 };
@@ -485,6 +485,7 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: i32) {
+        self.status_msg = None;
         match self.tab {
             Tab::Categories => {
                 if self.cat_focus_right {
@@ -1356,6 +1357,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut app = App::new()?;
     enable_raw_mode()?;
     stdout().execute(EnterAlternateScreen)?;
+    stdout().execute(DisableMouseCapture)?;
     let backend = ratatui::backend::CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
     let result = run_loop(&mut terminal, &mut app);
