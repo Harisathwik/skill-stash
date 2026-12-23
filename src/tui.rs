@@ -1,7 +1,8 @@
 use crate::db::{Database, SkillRow};
 use crossterm::{
+    cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{self, disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
     ExecutableCommand,
 };
 use ratatui::{
@@ -1356,9 +1357,12 @@ pub fn run() -> anyhow::Result<()> {
     let mut app = App::new()?;
     enable_raw_mode()?;
     stdout().execute(EnterAlternateScreen)?;
+    stdout().execute(terminal::Clear(terminal::ClearType::All))?;
+    stdout().execute(cursor::Hide)?;
     let backend = ratatui::backend::CrosstermBackend::new(stdout());
     let mut terminal = Terminal::new(backend)?;
     let result = run_loop(&mut terminal, &mut app);
+    stdout().execute(cursor::Show)?;
     disable_raw_mode()?;
     stdout().execute(LeaveAlternateScreen)?;
     result
