@@ -63,6 +63,17 @@ impl Database {
                     .execute_batch(&format!("ALTER TABLE skills ADD COLUMN {col};"));
             }
         }
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS skill_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                created_at TEXT DEFAULT (datetime('now')),
+                UNIQUE(full_name, version)
+            );",
+        )?;
         Ok(())
     }
 
@@ -489,12 +500,82 @@ impl Database {
         content: &str,
         hash: &str,
     ) -> Result<(), DbError> {
+        // Save current content as a version before overwriting
+        if let Ok(Some(current)) = self.get_skill(full_name) {
+            if let Some(old_content) = &current.content {
+                let old_hash = current
+                    .content
+                    .as_ref()
+                    .map(|_| String::new())
+                    .unwrap_or_default();
+                let _ = self.save_version(full_name, old_content, &old_hash);
+            }
+        }
         self.conn.execute(
             "UPDATE skills SET content = ?1, content_hash = ?2, updated_at = datetime('now') WHERE full_name = ?3",
             params![content, hash, full_name],
         )?;
         let _ = self.log_operation("update", full_name);
         Ok(())
+    }
+
+    pub fn save_version(&self, full_name: &str, content: &str, hash: &str) -> Result<i32, DbError> {
+        let next_ver: i32 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM skill_versions WHERE full_name = ?1",
+            params![full_name],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO skill_versions (full_name, version, content, content_hash) VALUES (?1, ?2, ?3, ?4)",
+            params![full_name, next_ver, content, hash],
+        )?;
+        Ok(next_ver)
+    }
+
+    pub fn list_versions(&self, full_name: &str) -> Result<Vec<(i32, String, String)>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT version, content_hash, created_at FROM skill_versions WHERE full_name = ?1 ORDER BY version DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![full_name], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_version_content(
+        &self,
+        full_name: &str,
+        version: i32,
+    ) -> Result<Option<String>, DbError> {
+        match self.conn.query_row(
+            "SELECT content FROM skill_versions WHERE full_name = ?1 AND version = ?2",
+            params![full_name, version],
+            |r| r.get(0),
+        ) {
+            Ok(content) => Ok(Some(content)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn rollback_to_version(&self, full_name: &str, version: i32) -> Result<bool, DbError> {
+        if let Some(content) = self.get_version_content(full_name, version)? {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(content.as_bytes());
+            let hash = format!("{:x}", hasher.finalize());
+            self.conn.execute(
+                "UPDATE skills SET content = ?1, content_hash = ?2, updated_at = datetime('now') WHERE full_name = ?3",
+                params![content, hash, full_name],
+            )?;
+            self.rebuild_fts()?;
+            let _ = self.log_operation("rollback", full_name);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     pub fn get_failed_skills(&self) -> Result<Vec<(String, String, Option<String>)>, DbError> {
@@ -1505,5 +1586,42 @@ mod tests {
             .unwrap();
         let skill = db.get_skill("updatable@local").unwrap().unwrap();
         assert_eq!(skill.content.unwrap(), "new content");
+    }
+
+    #[test]
+    fn test_skill_versioning() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&SkillRow {
+            content: Some("version 1 content".into()),
+            ..test_skill("versioned@local", "versioned", "versioned skill", None)
+        })
+        .unwrap();
+
+        // Save v1 and update to v2
+        db.update_skill_content("versioned@local", "version 2 content", "hash2")
+            .unwrap();
+        // update_skill_content auto-saves old version
+
+        // Update to v3
+        db.update_skill_content("versioned@local", "version 3 content", "hash3")
+            .unwrap();
+
+        // Check versions
+        let versions = db.list_versions("versioned@local").unwrap();
+        assert_eq!(versions.len(), 2, "should have 2 saved versions");
+        assert_eq!(versions[0].0, 2); // latest version number
+        assert_eq!(versions[1].0, 1); // oldest version number
+
+        // Current content should be v3
+        let skill = db.get_skill("versioned@local").unwrap().unwrap();
+        assert_eq!(skill.content.unwrap(), "version 3 content");
+
+        // Rollback to v1
+        assert!(db.rollback_to_version("versioned@local", 1).unwrap());
+        let skill = db.get_skill("versioned@local").unwrap().unwrap();
+        assert_eq!(skill.content.unwrap(), "version 1 content");
+
+        // Rollback to nonexistent version
+        assert!(!db.rollback_to_version("versioned@local", 99).unwrap());
     }
 }
