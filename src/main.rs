@@ -98,7 +98,7 @@ enum Cli {
     /// Pull skills from a public collection (GitHub repo)
     Pull {
         /// Collection name (e.g. "anthropic", "google", "openai", "microsoft") or GitHub URL
-        source: String,
+        source: Option<String>,
         /// List available collections without pulling
         #[arg(long)]
         list: bool,
@@ -297,7 +297,7 @@ async fn main() -> anyhow::Result<()> {
             source,
             list,
             dry_run,
-        } => cli::pull(&source, list, dry_run).await,
+        } => cli::pull(source.as_deref().unwrap_or("list"), list, dry_run).await,
         Cli::Health => cli::health().await,
         Cli::Logs { limit, export } => cli::logs(limit, export).await,
         Cli::LoadPack { pack } => cli::load_pack(&pack).await,
