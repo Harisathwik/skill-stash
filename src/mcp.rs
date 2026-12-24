@@ -147,6 +147,7 @@ impl SkillStashServer {
                             "description": s.description,
                             "tags": s.tags,
                             "has_content": s.content.is_some(),
+                            "content_size": s.content.as_ref().map(|c| c.len()),
                             "quality_score": s.quality_score,
                             "type": s.component_type,
                             "category": s.category,
@@ -169,6 +170,7 @@ impl SkillStashServer {
                 serde_json::to_string(&serde_json::json!({
                     "results": result_json,
                     "also_try": also_json,
+                    "hint": "Call load_skill with a skill name above to get its full content for this conversation.",
                 }))
                 .unwrap_or_else(|e| format!("Serialization error: {e}"))
             }

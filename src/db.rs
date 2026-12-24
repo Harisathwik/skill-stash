@@ -155,7 +155,8 @@ impl Database {
              LIMIT ?2"
         )?;
         let rows = stmt.query_map(params![sanitized, limit], |row| Ok(skill_from_row(row)))?;
-        rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)
+        let results = rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)?;
+        Ok(dedup_results(results))
     }
 
     pub fn list_all(&self) -> Result<Vec<SkillRow>, DbError> {
@@ -771,7 +772,7 @@ impl Database {
                 results.push(row);
             }
         }
-        Ok(results)
+        Ok(dedup_results(results))
     }
 
     pub fn search_by_tags(&self, tags: &[&str], limit: usize) -> Result<Vec<SkillRow>, DbError> {
@@ -1021,6 +1022,27 @@ fn db_path() -> Result<PathBuf, DbError> {
     Ok(base.home_dir().join(".skill-stash").join("skills.db"))
 }
 
+fn dedup_results(results: Vec<SkillRow>) -> Vec<SkillRow> {
+    let mut seen_descs: Vec<String> = Vec::new();
+    let mut output: Vec<SkillRow> = Vec::new();
+    for skill in results {
+        let desc_key: String = skill.description.to_lowercase().chars().take(100).collect();
+        let is_dup = seen_descs.iter().any(|seen| {
+            if desc_key.len() < 20 || seen.len() < 20 {
+                return false;
+            }
+            let matches = desc_key.chars().zip(seen.chars()).filter(|(a, b)| a == b).count();
+            let max_len = desc_key.len().max(seen.len());
+            matches * 100 / max_len > 80
+        });
+        if !is_dup {
+            seen_descs.push(desc_key);
+            output.push(skill);
+        }
+    }
+    output
+}
+
 fn sanitize_fts_query(query: &str) -> String {
     // Strip FTS5 operators and special chars, quote each term to prevent column:value parsing
     query
@@ -1034,7 +1056,7 @@ fn sanitize_fts_query(query: &str) -> String {
         .filter(|w| !w.is_empty())
         .map(|w| format!("\"{w}\""))
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" OR ")
 }
 
 pub fn auto_categorize(name: &str, description: &str, tags: Option<&str>) -> Option<String> {
