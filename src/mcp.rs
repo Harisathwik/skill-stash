@@ -258,7 +258,6 @@ impl SkillStashServer {
                     topics: None,
                 }) {
                     Ok(()) => {
-                        let _ = db.log_operation("install", &full_name);
                         if let Ok(p) = crate::cli::write_skill_to_disk(&skill_name, &skill_content)
                         {
                             let _ = db.mark_installed(&full_name, &p.to_string_lossy());
