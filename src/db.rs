@@ -1493,9 +1493,9 @@ mod tests {
 
     #[test]
     fn test_sanitize_fts_query() {
-        assert_eq!(sanitize_fts_query("react OR vue"), "\"react\" \"vue\"");
-        assert_eq!(sanitize_fts_query("react (hooks)"), "\"react\" \"hooks\"");
-        assert_eq!(sanitize_fts_query("\"exact match\""), "\"exact\" \"match\"");
+        assert_eq!(sanitize_fts_query("react OR vue"), "\"react\" OR \"vue\"");
+        assert_eq!(sanitize_fts_query("react (hooks)"), "\"react\" OR \"hooks\"");
+        assert_eq!(sanitize_fts_query("\"exact match\""), "\"exact\" OR \"match\"");
         assert_eq!(sanitize_fts_query("NOT bad"), "\"bad\"");
         assert_eq!(sanitize_fts_query(""), "");
         assert_eq!(sanitize_fts_query("***"), "");
