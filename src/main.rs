@@ -95,6 +95,17 @@ enum Cli {
     Usage,
     /// Generate a bug report with system info
     BugReport,
+    /// Pull skills from a public collection (GitHub repo)
+    Pull {
+        /// Collection name (e.g. "anthropic", "google", "openai", "microsoft") or GitHub URL
+        source: String,
+        /// List available collections without pulling
+        #[arg(long)]
+        list: bool,
+        /// Preview what would be pulled without adding
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Check for updated skills from their source URLs
     Update {
         /// Specific skill to update (default: all with source URLs)
@@ -282,6 +293,11 @@ async fn main() -> anyhow::Result<()> {
         Cli::Stats => cli::stats().await,
         Cli::Export { discovery } => cli::export(discovery).await,
         Cli::Import { file } => cli::import(&file).await,
+        Cli::Pull {
+            source,
+            list,
+            dry_run,
+        } => cli::pull(&source, list, dry_run).await,
         Cli::Health => cli::health().await,
         Cli::Logs { limit, export } => cli::logs(limit, export).await,
         Cli::LoadPack { pack } => cli::load_pack(&pack).await,

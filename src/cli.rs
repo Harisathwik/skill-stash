@@ -1512,6 +1512,259 @@ pub async fn init(dir: &str, generate: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+struct Collection {
+    name: &'static str,
+    repo: &'static str,
+    path: &'static str,
+    description: &'static str,
+}
+
+const COLLECTIONS: &[Collection] = &[
+    Collection {
+        name: "anthropic",
+        repo: "anthropics/skills",
+        path: "",
+        description: "Official Anthropic skill catalog (20 skills)",
+    },
+    Collection {
+        name: "anthropic-plugins",
+        repo: "anthropics/claude-plugins-official",
+        path: "",
+        description: "Official Claude Code plugin skills (62 skills)",
+    },
+    Collection {
+        name: "anthropic-security",
+        repo: "anthropics/defending-code-reference-harness",
+        path: "",
+        description: "Anthropic security reference skills (9 skills)",
+    },
+    Collection {
+        name: "google",
+        repo: "google/skills",
+        path: "",
+        description: "Google Cloud, Firebase, Android, Gemini skills (251 skills)",
+    },
+    Collection {
+        name: "openai",
+        repo: "openai/skills",
+        path: "",
+        description: "OpenAI Codex skill catalog (44 skills)",
+    },
+    Collection {
+        name: "microsoft",
+        repo: "microsoft/skills",
+        path: "",
+        description: "Microsoft AKS, Azure, .NET, TypeScript skills (216 skills)",
+    },
+];
+
+pub async fn pull(source: &str, list: bool, dry_run: bool) -> anyhow::Result<()> {
+    if list || source == "list" {
+        println!("Available collections:\n");
+        for c in COLLECTIONS {
+            println!("  {:<22} {}", c.name, c.description);
+            println!("  {:<22} github.com/{}/{}", "", c.repo, c.path);
+            println!();
+        }
+        println!("Pull with: skill-stash pull <name>");
+        println!("Or any GitHub repo: skill-stash pull owner/repo");
+        return Ok(());
+    }
+
+    // Resolve source to repo + path
+    let (repo, path, source_id) = if let Some(coll) = COLLECTIONS.iter().find(|c| c.name == source) {
+        (coll.repo.to_string(), coll.path.to_string(), coll.name.to_string())
+    } else if source.contains('/') && !source.starts_with("http") {
+        // owner/repo format
+        let parts: Vec<&str> = source.splitn(3, '/').collect();
+        let repo = format!("{}/{}", parts[0], parts[1]);
+        let path = parts.get(2).unwrap_or(&"").to_string();
+        let source_id = parts[1].to_string();
+        (repo, path, source_id)
+    } else {
+        println!("Unknown collection '{source}'.");
+        println!("Run `skill-stash pull --list` to see available collections.");
+        println!("Or use a GitHub path: skill-stash pull owner/repo/path");
+        return Ok(());
+    };
+
+    println!("Pulling from github.com/{repo}/{path}...\n");
+
+    // Fetch repo tree via GitHub API
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+
+    let tree_url = format!(
+        "https://api.github.com/repos/{repo}/git/trees/main?recursive=1"
+    );
+    let resp = client
+        .get(&tree_url)
+        .header("User-Agent", "skill-stash")
+        .header("Accept", "application/vnd.github.v3+json")
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        // Try 'master' branch if 'main' fails
+        let tree_url_master = format!(
+            "https://api.github.com/repos/{repo}/git/trees/master?recursive=1"
+        );
+        let resp2 = client
+            .get(&tree_url_master)
+            .header("User-Agent", "skill-stash")
+            .header("Accept", "application/vnd.github.v3+json")
+            .send()
+            .await?;
+        if !resp2.status().is_success() {
+            anyhow::bail!("Failed to fetch repo tree: {} (tried main and master branches)", resp.status());
+        }
+        return pull_from_tree(&client, &resp2.json().await?, &repo, &path, &source_id, dry_run).await;
+    }
+
+    pull_from_tree(&client, &resp.json().await?, &repo, &path, &source_id, dry_run).await
+}
+
+async fn pull_from_tree(
+    client: &reqwest::Client,
+    tree: &serde_json::Value,
+    repo: &str,
+    path_prefix: &str,
+    source_id: &str,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    let empty = vec![];
+    let entries = tree.get("tree").and_then(|t| t.as_array()).unwrap_or(&empty);
+
+    // Find markdown files under the path prefix
+    let skill_files: Vec<&str> = entries
+        .iter()
+        .filter_map(|e| {
+            let p = e.get("path")?.as_str()?;
+            let is_blob = e.get("type")?.as_str()? == "blob";
+            if !is_blob {
+                return None;
+            }
+            if !path_prefix.is_empty() && !p.starts_with(path_prefix) {
+                return None;
+            }
+            if p.ends_with(".md") || p.ends_with(".mdx") {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if skill_files.is_empty() {
+        println!("No markdown files found under {path_prefix}/");
+        println!("Try a different path or check the repo structure.");
+        return Ok(());
+    }
+
+    println!("Found {} skill files", skill_files.len());
+    if dry_run {
+        for f in &skill_files {
+            println!("  would pull: {f}");
+        }
+        println!("\nRun without --dry-run to add these skills.");
+        return Ok(());
+    }
+
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let mut added = 0;
+    let mut failed = 0;
+
+    for file_path in &skill_files {
+        let raw_url = format!(
+            "https://raw.githubusercontent.com/{repo}/main/{file_path}"
+        );
+        let resp = client
+            .get(&raw_url)
+            .header("User-Agent", "skill-stash")
+            .send()
+            .await;
+
+        let content = match resp {
+            Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+            _ => {
+                // Try master branch
+                let raw_url_master = format!(
+                    "https://raw.githubusercontent.com/{repo}/master/{file_path}"
+                );
+                match client.get(&raw_url_master).header("User-Agent", "skill-stash").send().await {
+                    Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+                    _ => {
+                        eprintln!("  failed: {file_path}");
+                        failed += 1;
+                        continue;
+                    }
+                }
+            }
+        };
+
+        if content.is_empty() || content.len() < 10 {
+            continue;
+        }
+
+        // Derive skill name from file path
+        let name = file_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(file_path)
+            .trim_end_matches(".md")
+            .trim_end_matches(".mdx");
+
+        if name.is_empty() || name == "README" || name == "index" || name == "CONTRIBUTING" {
+            continue;
+        }
+
+        let fm = crate::fetch::parse_frontmatter(&content);
+        let skill_name = fm.name.unwrap_or_else(|| name.to_string());
+        let full_name = format!("{skill_name}@{source_id}");
+        let description = fm.description.unwrap_or_else(|| {
+            content
+                .lines()
+                .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("---"))
+                .unwrap_or("Pulled from GitHub")
+                .chars()
+                .take(300)
+                .collect()
+        });
+
+        let skill = crate::db::SkillRow {
+            full_name: full_name.clone(),
+            name: skill_name.clone(),
+            source_id: source_id.to_string(),
+            description,
+            tags: crate::fetch::auto_tag(&skill_name, ""),
+            triggers: fm.triggers,
+            source_url: Some(raw_url),
+            content: Some(content),
+            quality_score: 0,
+            component_type: "skill".into(),
+            category: None,
+            topics: None,
+        };
+
+        match db.add_skill(&skill) {
+            Ok(_) => {
+                println!("  added: {full_name}");
+                added += 1;
+            }
+            Err(e) => {
+                eprintln!("  error: {full_name}: {e}");
+                failed += 1;
+            }
+        }
+    }
+
+    println!(
+        "\nPull complete: {added} added, {failed} failed from {repo}/{path_prefix}"
+    );
+    Ok(())
+}
+
 pub async fn activated(dir: Option<&str>) -> anyhow::Result<()> {
     let target = dir
         .map(std::path::PathBuf::from)
