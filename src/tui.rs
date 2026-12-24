@@ -18,7 +18,7 @@ use std::io::stdout;
 
 // ── Tabs ──────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tab {
     All,
     Installed,
