@@ -1,5 +1,5 @@
 use crate::diagnostics::{record, Event};
-use rusqlite::{params, Connection, Result as SqlResult};
+use rusqlite::{params, Connection, Result as SqlResult, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -13,6 +13,8 @@ pub enum DbError {
     #[error("invalid data: {0}")]
     InvalidData(String),
 }
+
+pub(crate) const MAX_SEARCH_QUERY_BYTES: usize = 1000;
 
 pub struct Database {
     conn: Connection,
@@ -79,6 +81,35 @@ impl Database {
                 UNIQUE(full_name, version)
             );",
         )?;
+        self.migrate_search_index()?;
+        // Keep transient query terms in memory and tokenize them exactly like the index.
+        self.conn.execute_batch(
+            "PRAGMA temp_store=MEMORY;
+             CREATE VIRTUAL TABLE IF NOT EXISTS temp.search_terms USING fts5(term, tokenize='porter unicode61');
+             CREATE VIRTUAL TABLE IF NOT EXISTS temp.search_tokens USING fts5vocab(search_terms, instance);",
+        )?;
+        Ok(())
+    }
+
+    fn migrate_search_index(&self) -> Result<(), DbError> {
+        let current = || {
+            self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_schema
+                 WHERE type = 'table' AND name = 'skills_fts' AND instr(sql, 'porter unicode61') > 0)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+        };
+        if !current()? {
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            // Another process may have rebuilt the derived index while we waited.
+            if !current()? {
+                tx.execute_batch("DROP TABLE IF EXISTS skills_fts;")?;
+                tx.execute_batch(SEARCH_INDEX_SCHEMA)?;
+                self.rebuild_fts()?;
+            }
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -146,21 +177,7 @@ impl Database {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SkillRow>, DbError> {
-        let sanitized = sanitize_fts_query(query);
-        if sanitized.is_empty() {
-            return Ok(vec![]);
-        }
-        let mut stmt = self.conn.prepare(
-            "SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics
-             FROM skills_fts f
-             JOIN skills s ON s.rowid = f.rowid
-             WHERE skills_fts MATCH ?1
-             ORDER BY bm25(skills_fts, 5.0, 3.0, 2.0, 10.0)
-             LIMIT ?2"
-        )?;
-        let rows = stmt.query_map(params![sanitized, limit], |row| Ok(skill_from_row(row)))?;
-        let results = rows.collect::<SqlResult<Vec<_>>>().map_err(DbError::from)?;
-        Ok(dedup_results(results))
+        self.search_filtered(query, limit, None, None)
     }
 
     pub fn list_all(&self) -> Result<Vec<SkillRow>, DbError> {
@@ -179,20 +196,96 @@ impl Database {
         source: Option<&str>,
         exclude: Option<&str>,
     ) -> Result<Vec<SkillRow>, DbError> {
-        let all = self.search(query, limit * 3)?;
-        let filtered: Vec<SkillRow> = all
-            .into_iter()
-            .filter(|s| match source {
-                Some(src) => s.source_id == src,
-                None => true,
-            })
-            .filter(|s| match exclude {
-                Some(exc) => s.source_id != exc,
-                None => true,
-            })
-            .take(limit)
-            .collect();
-        Ok(filtered)
+        if query.len() > MAX_SEARCH_QUERY_BYTES {
+            return Err(DbError::InvalidData(format!(
+                "search query exceeds {MAX_SEARCH_QUERY_BYTES} bytes"
+            )));
+        }
+        if limit == 0 {
+            return Ok(vec![]);
+        }
+        let terms = keyword_terms(query);
+        let (terms, evidence) = if terms.len() > 1 {
+            self.distinct_search_terms(&terms)?
+        } else {
+            (terms, None)
+        };
+        if terms.is_empty() {
+            return Ok(vec![]);
+        }
+        let query = terms.join(" OR ");
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics
+             FROM skills_fts
+             JOIN skills s ON s.rowid = skills_fts.rowid
+             WHERE skills_fts MATCH ?1
+               AND (?3 IS NULL OR s.source_id = ?3)
+               AND (?4 IS NULL OR s.source_id != ?4)
+               AND (?5 IS NULL OR (SELECT count(*) FROM (
+                   SELECT 1 FROM json_each(?5) AS term
+                   JOIN skills_fts(term.value ->> 0) AS hit ON hit.rowid = s.rowid
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM json_each(?5) AS longer
+                       JOIN skills_fts(longer.value ->> 0) AS other ON other.rowid = s.rowid
+                       WHERE length(longer.value ->> 1) > length(term.value ->> 1)
+                       AND instr(longer.value ->> 1, term.value ->> 1) > 0
+                   ) LIMIT 2
+               )) = 2)
+             ORDER BY bm25(skills_fts, 5.0, 3.0, 2.0, 10.0), s.full_name
+             LIMIT ?2"
+        )?;
+        // Leave room for near-duplicate descriptions to be removed after ranking.
+        let candidate_limit = i64::try_from(limit.saturating_mul(3)).unwrap_or(i64::MAX);
+        let rows = stmt.query_map(
+            params![query, candidate_limit, source, exclude, evidence],
+            |row| Ok(skill_from_row(row)),
+        )?;
+        let mut results = dedup_results(rows.collect::<SqlResult<Vec<_>>>()?);
+        results.truncate(limit);
+        Ok(results)
+    }
+
+    fn distinct_search_terms(
+        &self,
+        terms: &[String],
+    ) -> Result<(Vec<String>, Option<String>), DbError> {
+        // Normalize by indexed token sequence, not spelling. Keep shorter phrases
+        // eligible when a result does not match the longer phrase containing them.
+        let encoded = encode_search_terms(terms)?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO temp.search_terms(rowid, term) SELECT key, value FROM json_each(?1)",
+            [encoded],
+        )?;
+        let distinct = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT min(doc), phrase FROM (
+                     SELECT doc, ' ' || group_concat(term, ' ' ORDER BY offset) || ' ' AS phrase
+                     FROM temp.search_tokens GROUP BY doc
+                 ) GROUP BY phrase ORDER BY min(doc)",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((&terms[row.get::<_, usize>(0)?], row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<SqlResult<Vec<_>>>()?
+        };
+        tx.rollback()?;
+        if let Some((literal, _)) = distinct
+            .iter()
+            .find(|(_, longest)| distinct.iter().all(|(_, phrase)| longest.contains(phrase)))
+        {
+            return Ok((vec![(*literal).clone()], None));
+        }
+        let evidence = (distinct.len() > 1)
+            .then(|| encode_search_terms(&distinct))
+            .transpose()?;
+        Ok((
+            distinct
+                .into_iter()
+                .map(|(literal, _)| literal.clone())
+                .collect(),
+            evidence,
+        ))
     }
 
     pub fn list_lightweight(&self) -> Result<Vec<SkillRow>, DbError> {
@@ -750,9 +843,11 @@ impl Database {
         query_embedding: Option<&[f32]>,
         limit: usize,
     ) -> Result<Vec<SkillRow>, DbError> {
-        // BM25 results
-        let bm25_results = self.search(query, limit * 2);
-        let bm25 = bm25_results.unwrap_or_default();
+        let Some(query_embedding) = query_embedding else {
+            return self.search(query, limit);
+        };
+        let candidate_limit = limit.saturating_mul(2);
+        let bm25 = self.search(query, candidate_limit)?;
 
         // Build score map: BM25 matches get 1.0
         let mut scores: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
@@ -763,12 +858,13 @@ impl Database {
         }
 
         // Semantic results
-        if let Some(qe) = query_embedding {
-            if let Ok(sem) = self.semantic_search(qe, limit * 2) {
-                for (name, sim) in sem {
-                    // shortcut: simple max merge, upgrade to weighted blend when tuning matters
+        if let Ok(semantic) = self.semantic_search(query_embedding, candidate_limit) {
+            for (name, similarity) in semantic {
+                // Zero includes incompatible vector dimensions; neither zero nor negative
+                // similarity is evidence for a semantic-only hit.
+                if similarity > 0.0 {
                     let entry = scores.entry(name).or_insert(0.0);
-                    *entry = entry.max(sim);
+                    *entry = entry.max(similarity);
                 }
             }
         }
@@ -1072,20 +1168,29 @@ fn dedup_results(results: Vec<SkillRow>) -> Vec<SkillRow> {
     output
 }
 
-fn sanitize_fts_query(query: &str) -> String {
-    // Strip FTS5 operators and special chars, quote each term to prevent column:value parsing
+fn encode_search_terms(terms: &[impl Serialize]) -> Result<String, DbError> {
+    serde_json::to_string(terms).map_err(|e| DbError::InvalidData(e.to_string()))
+}
+
+fn keyword_terms(query: &str) -> Vec<String> {
+    const STOP_WORDS: &str = "a an and are as at be but by can could do does for from had has have how i in is it me my near not of on or our should so that the their them then they this to was we were what when where which who will with would you your";
+    let mut seen = std::collections::HashSet::new();
     query
         .split_whitespace()
-        .filter(|w| !matches!(w.to_uppercase().as_str(), "AND" | "OR" | "NOT" | "NEAR"))
-        .map(|w| {
-            w.chars()
-                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
-                .collect::<String>()
+        .filter_map(|word| {
+            let word: String = word
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                .flat_map(char::to_lowercase)
+                .collect();
+            let word = word.trim_matches(['-', '_']);
+            if word.is_empty() || STOP_WORDS.split_whitespace().any(|stop| stop == word) {
+                return None;
+            }
+            // Quote every literal; punctuation in skill names remains an FTS phrase.
+            seen.insert(word.to_owned()).then(|| format!("\"{word}\""))
         })
-        .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{w}\""))
-        .collect::<Vec<_>>()
-        .join(" OR ")
+        .collect()
 }
 
 pub fn auto_categorize(name: &str, description: &str, tags: Option<&str>) -> Option<String> {
@@ -1408,12 +1513,6 @@ CREATE TABLE IF NOT EXISTS skills (
     disk_bytes   INTEGER DEFAULT 0
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(
-    name, description, tags, triggers,
-    content='skills',
-    content_rowid='rowid'
-);
-
 CREATE TABLE IF NOT EXISTS profiles (
     profile_name TEXT,
     skill_name   TEXT REFERENCES skills(full_name) ON DELETE CASCADE,
@@ -1452,6 +1551,15 @@ CREATE TABLE IF NOT EXISTS operation_log (
     created_at TEXT DEFAULT (datetime('now'))
 );
 "#;
+
+const SEARCH_INDEX_SCHEMA: &str = "
+CREATE VIRTUAL TABLE skills_fts USING fts5(
+    name, description, tags, triggers,
+    content='skills',
+    content_rowid='rowid',
+    tokenize='porter unicode61'
+);
+";
 
 #[cfg(test)]
 mod tests {
@@ -1506,6 +1614,204 @@ mod tests {
     }
 
     #[test]
+    fn test_search_requires_more_than_incidental_overlap() {
+        let db = Database::open_in_memory().unwrap();
+        for (name, description) in [
+            (
+                "go-scheduler",
+                "Troubleshoot goroutine scheduling in Go programs",
+            ),
+            ("rust-cli", "Build command-line tools in Rust"),
+            ("css-layout", "Align page sections and layout composition"),
+        ] {
+            db.add_skill(&test_skill(
+                &format!("{name}@local"),
+                name,
+                description,
+                None,
+            ))
+            .unwrap();
+        }
+
+        for query in [
+            "go fish habitat and diet",
+            "rust corrosion",
+            "rust rusting corrosion",
+            "rust-cli rust corrosion",
+            "GraphQL federation and composition",
+            "swimming champion (and) for the country",
+        ] {
+            assert!(
+                db.hybrid_search(query, None, 5).unwrap().is_empty(),
+                "{query}"
+            );
+            assert!(
+                db.search_filtered(query, 5, Some("local"), None)
+                    .unwrap()
+                    .is_empty(),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            db.search("Go", 5).unwrap()[0].full_name,
+            "go-scheduler@local"
+        );
+        assert_eq!(
+            db.search("rust-cli", 5).unwrap()[0].full_name,
+            "rust-cli@local"
+        );
+        let ids = |query| {
+            db.search(query, 5)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.full_name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("rust rusting"), ids("rust"));
+        assert_eq!(ids("rust-cli rust"), ["rust-cli@local"]);
+        db.add_skill(&test_skill(
+            "rust-style@local",
+            "rust-style",
+            "Patterns for consistent Rust formatting",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(ids("rust formatting rust-cli"), ["rust-style@local"]);
+    }
+
+    #[test]
+    fn test_search_rejects_overlong_query() {
+        let db = Database::open_in_memory().unwrap();
+        // A UTF-8 query can exceed the byte budget while staying under 1,000 characters.
+        let query = "é".repeat(MAX_SEARCH_QUERY_BYTES / 2 + 1);
+        assert!(matches!(db.search(&query, 5), Err(DbError::InvalidData(_))));
+    }
+
+    #[test]
+    fn test_search_filters_before_deduplicating_skills() {
+        let db = Database::open_in_memory().unwrap();
+        for source in ["alpha", "beta"] {
+            db.add_skill(&test_skill(
+                &format!("migration@{source}"),
+                "migration",
+                "Safely perform schema migrations without downtime",
+                None,
+            ))
+            .unwrap();
+        }
+
+        for (source, exclude) in [(Some("beta"), None), (None, Some("alpha"))] {
+            let results = db
+                .search_filtered("schema migrations", 1, source, exclude)
+                .unwrap();
+            assert_eq!(results[0].full_name, "migration@beta");
+        }
+    }
+
+    #[test]
+    fn test_search_excludes_unrelated_embeddings_without_losing_semantic_hits() {
+        let db = Database::open_in_memory().unwrap();
+        for (name, vector) in [
+            ("related", &[1.0, 0.0][..]),
+            ("orthogonal", &[0.0, 1.0][..]),
+            ("opposite", &[-1.0, 0.0][..]),
+            ("wrong-dimension", &[1.0][..]),
+        ] {
+            let full_name = format!("{name}@local");
+            db.add_skill(&test_skill(&full_name, name, name, None))
+                .unwrap();
+            db.store_embedding(&full_name, &crate::embed::embedding_to_bytes(vector))
+                .unwrap();
+        }
+
+        let results = db
+            .hybrid_search("no lexical overlap", Some(&[1.0, 0.0]), 5)
+            .unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .map(|row| row.full_name.as_str())
+                .collect::<Vec<_>>(),
+            ["related@local"]
+        );
+        assert!(db
+            .hybrid_search("no lexical overlap", Some(&[0.0; 3]), 5)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn test_search_rebuilds_legacy_index_with_existing_skills() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&test_skill(
+            "cache@local",
+            "cache",
+            "Cache dependencies for CI jobs",
+            None,
+        ))
+        .unwrap();
+        db.conn
+            .execute_batch(
+                "DROP TABLE skills_fts;
+             CREATE VIRTUAL TABLE skills_fts USING fts5(
+                 name, description, tags, triggers, content='skills', content_rowid='rowid'
+             );
+             INSERT INTO skills_fts(skills_fts) VALUES('rebuild');",
+            )
+            .unwrap();
+
+        db.migrate().unwrap();
+        assert_eq!(
+            db.search("dependency CI", 5).unwrap()[0].full_name,
+            "cache@local"
+        );
+        db.add_skill(&test_skill(
+            "review@local",
+            "review",
+            "Review dependency risks",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(
+            db.search("review dependencies", 5).unwrap()[0].full_name,
+            "review@local"
+        );
+        db.migrate().unwrap();
+        assert_eq!(
+            db.search("dependency CI", 5).unwrap()[0].full_name,
+            "cache@local"
+        );
+    }
+
+    #[test]
+    fn test_search_matches_multiword_inflections() {
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&test_skill(
+            "job-cache@local",
+            "job-cache",
+            "Cache dependencies for CI jobs",
+            None,
+        ))
+        .unwrap();
+        db.add_skill(&test_skill(
+            "dependency-audit@local",
+            "dependency-audit",
+            "Check software dependencies for known issues",
+            None,
+        ))
+        .unwrap();
+
+        let results = db.search("CI dependency on every execution", 5).unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .map(|row| row.full_name.as_str())
+                .collect::<Vec<_>>(),
+            ["job-cache@local"]
+        );
+    }
+
+    #[test]
     fn test_get_skill() {
         let db = Database::open_in_memory().unwrap();
         db.add_skill(&test_skill(
@@ -1521,23 +1827,6 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_fts_query() {
-        assert_eq!(sanitize_fts_query("react OR vue"), "\"react\" OR \"vue\"");
-        assert_eq!(
-            sanitize_fts_query("react (hooks)"),
-            "\"react\" OR \"hooks\""
-        );
-        assert_eq!(
-            sanitize_fts_query("\"exact match\""),
-            "\"exact\" OR \"match\""
-        );
-        assert_eq!(sanitize_fts_query("NOT bad"), "\"bad\"");
-        assert_eq!(sanitize_fts_query(""), "");
-        assert_eq!(sanitize_fts_query("***"), "");
-        assert_eq!(sanitize_fts_query("react-patterns"), "\"react-patterns\"");
-    }
-
-    #[test]
     fn test_search_with_special_chars() {
         let db = Database::open_in_memory().unwrap();
         db.add_skill(&test_skill(
@@ -1547,10 +1836,14 @@ mod tests {
             None,
         ))
         .unwrap();
-        // Should not crash on FTS5 operator chars
-        assert!(db.search("test OR \"something\"", 5).is_ok());
-        assert!(db.search("(nested) AND query", 5).is_ok());
+        // FTS operators are not passed through as query syntax.
+        assert!(db.search("test OR \"something\"", 5).unwrap().is_empty());
+        assert_eq!(
+            db.search("TEST and (test)", 5).unwrap()[0].full_name,
+            "test@local"
+        );
         assert!(db.search("***", 5).unwrap().is_empty());
+        assert!(db.search("and (OR) ---", 5).unwrap().is_empty());
     }
 
     #[test]
