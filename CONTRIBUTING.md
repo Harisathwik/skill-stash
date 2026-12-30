@@ -69,6 +69,7 @@ Then: `skill-stash add path/to/SKILL.md`
 - All tests must pass (`cargo test`)
 - Clippy must be clean (`cargo clippy -- -D warnings`)
 - Format with `cargo fmt`
+- Fork pull requests require maintainer approval before GitHub Actions runs. Run the checks locally while waiting; new commits may require approval again. PR checks do not build or publish release binaries.
 
 ## Reporting bugs
 

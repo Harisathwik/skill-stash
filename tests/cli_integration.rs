@@ -11,6 +11,21 @@ fn skill_stash_in(data_dir: &Path) -> Command {
     command
 }
 
+fn add_local_skill(data_dir: &Path, name: &str, description: &str) {
+    let path = data_dir.join(format!("{name}.md"));
+    std::fs::write(
+        &path,
+        format!("---\nname: {name}\ndescription: {description}\n---\n# Example skill\n"),
+    )
+    .unwrap();
+    let out = skill_stash_in(data_dir)
+        .arg("add")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
 // ── Basics ────────────────────────────────────────────
 
 #[test]
@@ -64,19 +79,19 @@ fn test_search_single_word() {
 
 #[test]
 fn test_search_multi_word_or_matching() {
-    // FTS OR fix: multi-word queries should return results even if
-    // no single skill matches ALL terms (was broken: returned 0)
-    let out = skill_stash()
-        .args(["search", "kotlin flutter android", "-n", "3"])
+    let dir = tempfile::tempdir().unwrap();
+    add_local_skill(dir.path(), "kotlin-example", "Kotlin build conventions");
+    add_local_skill(dir.path(), "flutter-example", "Flutter widget layout");
+    add_local_skill(dir.path(), "unrelated-example", "Database backups");
+    let out = skill_stash_in(dir.path())
+        .args(["search", "kotlin flutter android", "--source", "local"])
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(out.status.success(), "{out:?}");
     let s = String::from_utf8_lossy(&out.stdout);
-    // Should find at least one result (kotlin OR flutter OR android)
-    assert!(
-        s.contains('@') || s.contains("No skills"),
-        "Multi-word OR search should return results or a clean 'no skills' message"
-    );
+    assert!(s.contains("kotlin-example@local"), "{s}");
+    assert!(s.contains("flutter-example@local"), "{s}");
+    assert!(!s.contains("unrelated-example@local"), "{s}");
 }
 
 #[test]
@@ -118,11 +133,15 @@ fn test_stats_runs() {
 
 #[test]
 fn test_audit_all() {
-    let out = skill_stash().arg("audit").output().unwrap();
-    assert!(out.status.success());
+    let dir = tempfile::tempdir().unwrap();
+    add_local_skill(dir.path(), "audit-example", "Audit test example");
+    let out = skill_stash_in(dir.path()).arg("audit").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("Audit"));
-    assert!(s.contains("flagged") || s.contains("clean"));
+    assert!(
+        s.contains("Audit complete: 0 flagged, 1 clean (1 total, 0 findings)"),
+        "{s}"
+    );
 }
 
 #[test]
