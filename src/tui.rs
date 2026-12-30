@@ -2,16 +2,16 @@ use crate::db::{Database, SkillRow};
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    terminal::{self, disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{
+        self, disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    },
     ExecutableCommand,
 };
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{
-        Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap,
-    },
+    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Tabs, Wrap},
     Frame, Terminal,
 };
 use std::io::stdout;
@@ -28,7 +28,14 @@ enum Tab {
     Profiles,
 }
 
-const TABS: [Tab; 6] = [Tab::All, Tab::Installed, Tab::Categories, Tab::Audit, Tab::Stats, Tab::Profiles];
+const TABS: [Tab; 6] = [
+    Tab::All,
+    Tab::Installed,
+    Tab::Categories,
+    Tab::Audit,
+    Tab::Stats,
+    Tab::Profiles,
+];
 
 impl Tab {
     fn label(self) -> &'static str {
@@ -177,8 +184,16 @@ impl App {
                 s.full_name.to_lowercase().contains(&q)
                     || s.description.to_lowercase().contains(&q)
                     || s.tags.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                    || s.category.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                    || s.topics.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                    || s.category
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
+                    || s.topics
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
             })
             .map(|(i, _)| i)
             .collect();
@@ -194,7 +209,8 @@ impl App {
         }
 
         let skills = &self.skills;
-        self.filtered.sort_by(|&a, &b| skills[a].full_name.cmp(&skills[b].full_name));
+        self.filtered
+            .sort_by(|&a, &b| skills[a].full_name.cmp(&skills[b].full_name));
         self.list_state.select(if self.filtered.is_empty() {
             None
         } else {
@@ -203,8 +219,10 @@ impl App {
     }
 
     fn build_categories(&mut self) {
-        let mut cats: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
-        let mut sources: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        let mut cats: std::collections::BTreeMap<String, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        let mut sources: std::collections::BTreeMap<String, Vec<usize>> =
+            std::collections::BTreeMap::new();
         for (i, s) in self.skills.iter().enumerate() {
             let cat = s.category.clone().unwrap_or_else(|| "uncategorized".into());
             cats.entry(cat).or_default().push(i);
@@ -232,12 +250,16 @@ impl App {
                 }
                 self.cat_skills = if cat.starts_with('@') {
                     let source = cat.strip_prefix('@').unwrap_or(cat);
-                    self.skills.iter().enumerate()
+                    self.skills
+                        .iter()
+                        .enumerate()
                         .filter(|(_, s)| s.source_id == source)
                         .map(|(i, _)| i)
                         .collect()
                 } else {
-                    self.skills.iter().enumerate()
+                    self.skills
+                        .iter()
+                        .enumerate()
                         .filter(|(_, s)| s.category.as_deref().unwrap_or("uncategorized") == cat)
                         .map(|(i, _)| i)
                         .collect()
@@ -252,7 +274,10 @@ impl App {
     }
 
     fn build_profiles(&mut self) {
-        self.prof_active = self.db.profile_get_active().unwrap_or_else(|_| "default".into());
+        self.prof_active = self
+            .db
+            .profile_get_active()
+            .unwrap_or_else(|_| "default".into());
         self.prof_list = self.db.profile_list_all().unwrap_or_default();
         if !self.prof_list.is_empty() && self.prof_state.selected().is_none() {
             self.prof_state.select(Some(0));
@@ -312,10 +337,13 @@ impl App {
                                 let skill_name = skill.full_name.clone();
                                 match self.db.profile_remove_skill(&prof_name, &skill_name) {
                                     Ok(true) => {
-                                        self.status_msg = Some(format!("Removed {skill_name} from {prof_name}"));
+                                        self.status_msg =
+                                            Some(format!("Removed {skill_name} from {prof_name}"));
                                         self.build_profiles();
                                     }
-                                    Ok(false) => self.status_msg = Some("Not found in profile".into()),
+                                    Ok(false) => {
+                                        self.status_msg = Some("Not found in profile".into())
+                                    }
                                     Err(e) => self.status_msg = Some(format!("Error: {e}")),
                                 }
                             }
@@ -363,19 +391,23 @@ impl App {
     fn compute_stats(&mut self) {
         let total = self.skills.len();
         let with_content = self.skills.iter().filter(|s| s.content.is_some()).count();
-        let installed = self.install_cache.values()
+        let installed = self
+            .install_cache
+            .values()
             .filter(|s| matches!(s, InstallStatus::Installed | InstallStatus::UpdateAvailable))
             .count();
 
         // Category breakdown
-        let mut cat_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let mut cat_counts: std::collections::BTreeMap<&str, usize> =
+            std::collections::BTreeMap::new();
         for s in &self.skills {
             let cat = s.category.as_deref().unwrap_or("uncategorized");
             *cat_counts.entry(cat).or_default() += 1;
         }
 
         // Source breakdown
-        let mut src_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let mut src_counts: std::collections::BTreeMap<&str, usize> =
+            std::collections::BTreeMap::new();
         for s in &self.skills {
             *src_counts.entry(&s.source_id).or_default() += 1;
         }
@@ -453,12 +485,11 @@ impl App {
                     None
                 }
             }
-            _ => {
-                self.list_state
-                    .selected()
-                    .and_then(|i| self.filtered.get(i))
-                    .map(|&idx| &self.skills[idx])
-            }
+            _ => self
+                .list_state
+                .selected()
+                .and_then(|i| self.filtered.get(i))
+                .map(|&idx| &self.skills[idx]),
         }
     }
 
@@ -493,7 +524,11 @@ impl App {
     }
 
     fn page_selection(&mut self, page_size: usize, forward: bool) {
-        let delta = if forward { page_size as i32 } else { -(page_size as i32) };
+        let delta = if forward {
+            page_size as i32
+        } else {
+            -(page_size as i32)
+        };
         self.move_selection(delta);
     }
 
@@ -628,7 +663,8 @@ impl App {
                             self.status_msg = Some(format!("{full_name}: CLEAN — no findings"));
                         } else {
                             let (sev, _) = classify_severity_tui(&warnings);
-                            let detail: Vec<String> = warnings.iter().map(|w| format!("  - {w}")).collect();
+                            let detail: Vec<String> =
+                                warnings.iter().map(|w| format!("  - {w}")).collect();
                             self.status_msg = Some(format!(
                                 "{full_name}: {sev} ({} finding{})\n{}",
                                 warnings.len(),
@@ -684,8 +720,14 @@ fn quality_bar(score: i32, width: usize) -> Vec<Span<'static>> {
 
 fn classify_severity_tui(warnings: &[String]) -> (&'static str, Color) {
     let high = [
-        "system-reminder", "<system>", "role injection", "instruction override",
-        "chatml", "function_calls", "tool_call", "tool_use",
+        "system-reminder",
+        "<system>",
+        "role injection",
+        "instruction override",
+        "chatml",
+        "function_calls",
+        "tool_call",
+        "tool_use",
     ];
     let medium = ["important", "critical", "llama", "<<sys>>", "zero-width"];
 
@@ -720,7 +762,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         .constraints([
             Constraint::Length(1), // tabs
             Constraint::Length(3), // search/stats bar
-            Constraint::Min(5),   // main
+            Constraint::Min(5),    // main
             Constraint::Length(1), // footer
         ])
         .split(frame.area());
@@ -744,14 +786,19 @@ fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
-    let titles: Vec<Line> = TABS.iter().map(|t| {
-        let style = if *t == app.tab {
-            Style::default().fg(Color::White).add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default().fg(Color::DarkGray)
-        };
-        Line::styled(format!(" {} ", t.label()), style)
-    }).collect();
+    let titles: Vec<Line> = TABS
+        .iter()
+        .map(|t| {
+            let style = if *t == app.tab {
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            Line::styled(format!(" {} ", t.label()), style)
+        })
+        .collect();
     let tabs = Tabs::new(titles)
         .select(TABS.iter().position(|&t| t == app.tab).unwrap_or(0))
         .divider("│")
@@ -814,11 +861,18 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let tab_label = app.tab.label();
-    let list_border = if app.detail_focus { Color::DarkGray } else { Color::White };
+    let list_border = if app.detail_focus {
+        Color::DarkGray
+    } else {
+        Color::White
+    };
     let list_title = if app.detail_focus {
         format!(" {tab_label} ({}) ", app.filtered.len())
     } else {
-        format!(" {tab_label} ({}) · ↑↓:nav Tab/→:detail /:search []:tabs q:quit ", app.filtered.len())
+        format!(
+            " {tab_label} ({}) · ↑↓:nav Tab/→:detail /:search []:tabs q:quit ",
+            app.filtered.len()
+        )
     };
     let list = List::new(items)
         .block(
@@ -833,12 +887,23 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
     // Right: detail or action
     let detail_area = main[1];
     let right_width = detail_area.width.saturating_sub(4) as usize;
-    let detail_border = if app.detail_focus { Color::White } else { Color::DarkGray };
+    let detail_border = if app.detail_focus {
+        Color::White
+    } else {
+        Color::DarkGray
+    };
 
     let (detail_lines, detail_title, scroll) = match app.mode {
-        Mode::Action => (build_action_lines(app), " Actions · ↑↓:select Enter:confirm ←:back ".to_string(), 0),
+        Mode::Action => (
+            build_action_lines(app),
+            " Actions · ↑↓:select Enter:confirm ←:back ".to_string(),
+            0,
+        ),
         Mode::ContentView => (
-            app.preview_content.lines().map(|l| Line::from(l.to_string())).collect(),
+            app.preview_content
+                .lines()
+                .map(|l| Line::from(l.to_string()))
+                .collect(),
             " Content · ↑↓:scroll ←:close q:quit ".to_string(),
             app.preview_scroll,
         ),
@@ -847,7 +912,11 @@ fn draw_list_view(frame: &mut Frame, app: &mut App, area: Rect) {
             " Detail · ↑↓:scroll Enter:act ←:back q:quit ".to_string(),
             app.detail_scroll,
         ),
-        _ => (build_detail_lines(app, right_width), " Detail · Tab/→:focus ".to_string(), 0),
+        _ => (
+            build_detail_lines(app, right_width),
+            " Detail · Tab/→:focus ".to_string(),
+            0,
+        ),
     };
 
     frame.render_widget(
@@ -875,27 +944,34 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
         .split(area);
 
     // Left: category + source list
-    let cat_items: Vec<ListItem> = app.categories.iter().enumerate().map(|(i, cat)| {
-        if cat == "── sources ──" {
-            return ListItem::new(Line::styled(
-                format!(" {cat}"), Style::default().fg(Color::DarkGray),
-            ));
-        }
-        let count = if cat.starts_with('@') {
-            let source = cat.strip_prefix('@').unwrap_or(cat);
-            app.skills.iter().filter(|s| s.source_id == source).count()
-        } else {
-            app.skills.iter()
-                .filter(|s| s.category.as_deref().unwrap_or("uncategorized") == cat)
-                .count()
-        };
-        let style = if !app.cat_focus_right && app.cat_state.selected() == Some(i) {
-            Style::default().fg(Color::White)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        ListItem::new(Line::styled(format!(" {cat} ({count})"), style))
-    }).collect();
+    let cat_items: Vec<ListItem> = app
+        .categories
+        .iter()
+        .enumerate()
+        .map(|(i, cat)| {
+            if cat == "── sources ──" {
+                return ListItem::new(Line::styled(
+                    format!(" {cat}"),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            let count = if cat.starts_with('@') {
+                let source = cat.strip_prefix('@').unwrap_or(cat);
+                app.skills.iter().filter(|s| s.source_id == source).count()
+            } else {
+                app.skills
+                    .iter()
+                    .filter(|s| s.category.as_deref().unwrap_or("uncategorized") == cat)
+                    .count()
+            };
+            let style = if !app.cat_focus_right && app.cat_state.selected() == Some(i) {
+                Style::default().fg(Color::White)
+            } else {
+                Style::default().fg(Color::Gray)
+            };
+            ListItem::new(Line::styled(format!(" {cat} ({count})"), style))
+        })
+        .collect();
     let cat_border = if !app.cat_focus_right {
         Color::White
     } else {
@@ -917,17 +993,28 @@ fn draw_category_view(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(cat_list, main[0], &mut app.cat_state);
 
     // Middle: skills in selected category
-    let skill_items: Vec<ListItem> = app.cat_skills.iter().map(|&idx| {
-        let s = &app.skills[idx];
-        let (icon, color) = app.get_install_icon(&s.name);
-        ListItem::new(Line::from(vec![
-            Span::styled(icon, Style::default().fg(color)),
-            Span::raw(format!(" {}", s.name)),
-        ]))
-    }).collect();
-    let skill_border = if app.cat_focus_right { Color::White } else { Color::DarkGray };
+    let skill_items: Vec<ListItem> = app
+        .cat_skills
+        .iter()
+        .map(|&idx| {
+            let s = &app.skills[idx];
+            let (icon, color) = app.get_install_icon(&s.name);
+            ListItem::new(Line::from(vec![
+                Span::styled(icon, Style::default().fg(color)),
+                Span::raw(format!(" {}", s.name)),
+            ]))
+        })
+        .collect();
+    let skill_border = if app.cat_focus_right {
+        Color::White
+    } else {
+        Color::DarkGray
+    };
     let skill_title = if app.cat_focus_right {
-        format!(" Skills ({}) · ↑↓:nav Enter:act ←:back ", app.cat_skills.len())
+        format!(
+            " Skills ({}) · ↑↓:nav Enter:act ←:back ",
+            app.cat_skills.len()
+        )
     } else {
         format!(" Skills ({}) ", app.cat_skills.len())
     };
@@ -967,19 +1054,24 @@ fn draw_audit_view(frame: &mut Frame, app: &mut App, area: Rect) {
         .split(area);
 
     // Left: findings list
-    let items: Vec<ListItem> = app.audit_findings.iter().map(|f| {
-        ListItem::new(Line::from(vec![
-            Span::styled(
-                format!("{:6}", f.severity),
-                Style::default().fg(f.severity_color),
-            ),
-            Span::raw(format!(" {} ({} finding{})",
-                f.full_name,
-                f.warnings.len(),
-                if f.warnings.len() == 1 { "" } else { "s" },
-            )),
-        ]))
-    }).collect();
+    let items: Vec<ListItem> = app
+        .audit_findings
+        .iter()
+        .map(|f| {
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{:6}", f.severity),
+                    Style::default().fg(f.severity_color),
+                ),
+                Span::raw(format!(
+                    " {} ({} finding{})",
+                    f.full_name,
+                    f.warnings.len(),
+                    if f.warnings.len() == 1 { "" } else { "s" },
+                )),
+            ]))
+        })
+        .collect();
 
     let title = format!(
         " Audit: {} flagged · ↑↓:nav []:tabs q:quit ",
@@ -1038,7 +1130,11 @@ fn draw_audit_view(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_stats_view(frame: &mut Frame, app: &mut App, area: Rect) {
-    let lines: Vec<Line> = app.stats_text.iter().map(|l| Line::from(l.as_str())).collect();
+    let lines: Vec<Line> = app
+        .stats_text
+        .iter()
+        .map(|l| Line::from(l.as_str()))
+        .collect();
     frame.render_widget(
         Paragraph::new(lines)
             .block(
@@ -1063,24 +1159,35 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
         .split(area);
 
     // Left: profile list
-    let prof_items: Vec<ListItem> = app.prof_list.iter().map(|(name, count)| {
-        let marker = if *name == app.prof_active { " *" } else { "" };
-        let style = if *name == app.prof_active {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        ListItem::new(Line::styled(format!(" {name}{marker} ({count})"), style))
-    }).collect();
+    let prof_items: Vec<ListItem> = app
+        .prof_list
+        .iter()
+        .map(|(name, count)| {
+            let marker = if *name == app.prof_active { " *" } else { "" };
+            let style = if *name == app.prof_active {
+                Style::default().fg(Color::Green)
+            } else {
+                Style::default().fg(Color::Gray)
+            };
+            ListItem::new(Line::styled(format!(" {name}{marker} ({count})"), style))
+        })
+        .collect();
 
-    let prof_border = if !app.prof_focus_right { Color::White } else { Color::DarkGray };
+    let prof_border = if !app.prof_focus_right {
+        Color::White
+    } else {
+        Color::DarkGray
+    };
     let prof_list_widget = List::new(prof_items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(prof_border))
                 .title(if !app.prof_focus_right {
-                    format!(" Profiles ({}) · ↑↓:nav →:skills []:tabs q:quit ", app.prof_list.len())
+                    format!(
+                        " Profiles ({}) · ↑↓:nav →:skills []:tabs q:quit ",
+                        app.prof_list.len()
+                    )
                 } else {
                     format!(" Profiles ({}) ", app.prof_list.len())
                 }),
@@ -1089,21 +1196,32 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(prof_list_widget, main[0], &mut app.prof_state);
 
     // Middle: skills in selected profile
-    let skill_items: Vec<ListItem> = app.prof_skills.iter().map(|s| {
-        let (icon, color) = app.get_install_icon(&s.name);
-        ListItem::new(Line::from(vec![
-            Span::styled(icon, Style::default().fg(color)),
-            Span::raw(format!(" {}", s.full_name)),
-        ]))
-    }).collect();
-    let skill_border = if app.prof_focus_right { Color::White } else { Color::DarkGray };
+    let skill_items: Vec<ListItem> = app
+        .prof_skills
+        .iter()
+        .map(|s| {
+            let (icon, color) = app.get_install_icon(&s.name);
+            ListItem::new(Line::from(vec![
+                Span::styled(icon, Style::default().fg(color)),
+                Span::raw(format!(" {}", s.full_name)),
+            ]))
+        })
+        .collect();
+    let skill_border = if app.prof_focus_right {
+        Color::White
+    } else {
+        Color::DarkGray
+    };
     let skill_list_widget = List::new(skill_items)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(skill_border))
                 .title(if app.prof_focus_right {
-                    format!(" Skills ({}) · ↑↓:nav Enter:act ←:back ", app.prof_skills.len())
+                    format!(
+                        " Skills ({}) · ↑↓:nav Enter:act ←:back ",
+                        app.prof_skills.len()
+                    )
                 } else {
                     format!(" Skills ({}) ", app.prof_skills.len())
                 }),
@@ -1115,9 +1233,16 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
     let right_width = main[2].width.saturating_sub(4) as usize;
     let detail_lines: Vec<Line> = if app.prof_action_mode {
         let actions = app.get_profile_actions();
-        let mut lines = vec![Line::from("Select action:".to_string()), Line::from(String::new())];
+        let mut lines = vec![
+            Line::from("Select action:".to_string()),
+            Line::from(String::new()),
+        ];
         for (i, action) in actions.iter().enumerate() {
-            let prefix = if i == app.prof_action_idx { "▸ " } else { "  " };
+            let prefix = if i == app.prof_action_idx {
+                "▸ "
+            } else {
+                "  "
+            };
             let style = if i == app.prof_action_idx {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
@@ -1187,7 +1312,9 @@ fn draw_profiles_view(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     let keys = match app.mode {
         Mode::Normal => match app.tab {
-            Tab::Categories | Tab::Profiles => " q:quit  []:tabs  Tab/→:pane  ←:back  ↑↓:nav  ?:help ",
+            Tab::Categories | Tab::Profiles => {
+                " q:quit  []:tabs  Tab/→:pane  ←:back  ↑↓:nav  ?:help "
+            }
             Tab::Audit => " q:quit  []:tabs  ↑↓:nav  ?:help ",
             Tab::Stats => " q:quit  []:tabs  ?:help ",
             _ if app.detail_focus => " ↑↓:scroll  ←/Tab:list  Enter:actions  ?:help ",
@@ -1199,7 +1326,11 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
         Mode::ContentView => " ↑↓:scroll  PgUp/Dn:page  g:top  ←:close ",
     };
     frame.render_widget(
-        Paragraph::new(keys).style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::REVERSED)),
+        Paragraph::new(keys).style(
+            Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::REVERSED),
+        ),
         area,
     );
 }
@@ -1210,7 +1341,10 @@ fn draw_help_popup(frame: &mut Frame) {
 
     let help = vec![
         Line::from(""),
-        Line::styled("  Navigation", Style::default().add_modifier(Modifier::BOLD)),
+        Line::styled(
+            "  Navigation",
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
         Line::from("  1-6          Switch tab (All/Installed/Categories/Audit/Stats/Profiles)"),
         Line::from("  j / ↓        Move down"),
         Line::from("  k / ↑        Move up"),
@@ -1248,7 +1382,10 @@ fn draw_help_popup(frame: &mut Frame) {
 }
 
 fn build_action_lines(app: &App) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from("Select action:".to_string()), Line::from(String::new())];
+    let mut lines = vec![
+        Line::from("Select action:".to_string()),
+        Line::from(String::new()),
+    ];
     let actions = app.get_actions();
     for (i, action) in actions.iter().enumerate() {
         let prefix = if i == app.action_idx { "▸ " } else { "  " };
@@ -1273,7 +1410,10 @@ fn build_detail_lines(app: &App, right_width: usize) -> Vec<Line<'static>> {
         return vec![Line::from("No skill selected".to_string())];
     };
     let mut lines = vec![
-        Line::styled(s.full_name.clone(), Style::default().add_modifier(Modifier::BOLD)),
+        Line::styled(
+            s.full_name.clone(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
         Line::from("─".repeat(right_width.min(40))),
     ];
 
@@ -1453,12 +1593,30 @@ fn run_loop(
                             app.mode = Mode::Help;
                             continue;
                         }
-                        KeyCode::Char('1') => { switch_tab(app, Tab::All); continue; }
-                        KeyCode::Char('2') => { switch_tab(app, Tab::Installed); continue; }
-                        KeyCode::Char('3') => { switch_tab(app, Tab::Categories); continue; }
-                        KeyCode::Char('4') => { switch_tab(app, Tab::Audit); continue; }
-                        KeyCode::Char('5') => { switch_tab(app, Tab::Stats); continue; }
-                        KeyCode::Char('6') => { switch_tab(app, Tab::Profiles); continue; }
+                        KeyCode::Char('1') => {
+                            switch_tab(app, Tab::All);
+                            continue;
+                        }
+                        KeyCode::Char('2') => {
+                            switch_tab(app, Tab::Installed);
+                            continue;
+                        }
+                        KeyCode::Char('3') => {
+                            switch_tab(app, Tab::Categories);
+                            continue;
+                        }
+                        KeyCode::Char('4') => {
+                            switch_tab(app, Tab::Audit);
+                            continue;
+                        }
+                        KeyCode::Char('5') => {
+                            switch_tab(app, Tab::Stats);
+                            continue;
+                        }
+                        KeyCode::Char('6') => {
+                            switch_tab(app, Tab::Profiles);
+                            continue;
+                        }
                         KeyCode::Char(']') => {
                             let idx = TABS.iter().position(|&t| t == app.tab).unwrap_or(0);
                             let next = TABS[(idx + 1) % TABS.len()];
@@ -1476,73 +1634,83 @@ fn run_loop(
 
                     // Tab-specific keys
                     match app.tab {
-                        Tab::All | Tab::Installed => if app.detail_focus {
-                            match key.code {
-                                KeyCode::Char('j') | KeyCode::Down => app.detail_scroll += 1,
-                                KeyCode::Char('k') | KeyCode::Up => {
-                                    app.detail_scroll = app.detail_scroll.saturating_sub(1);
-                                }
-                                KeyCode::PageDown => app.detail_scroll += 15,
-                                KeyCode::PageUp => {
-                                    app.detail_scroll = app.detail_scroll.saturating_sub(15);
-                                }
-                                KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc | KeyCode::Tab => {
-                                    app.detail_focus = false;
-                                    app.detail_scroll = 0;
-                                }
-                                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
-                                    if app.selected_skill().is_some() => {
-                                    app.mode = Mode::Action;
-                                    app.action_idx = 0;
-                                    app.status_msg = None;
-                                }
-                                _ => {}
-                            }
-                        } else {
-                            match key.code {
-                                KeyCode::Char('/') => {
-                                    app.mode = Mode::Search;
-                                    app.status_msg = None;
-                                }
-                                KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
-                                KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
-                                KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
-                                    app.detail_focus = true;
-                                    app.detail_scroll = 0;
-                                }
-                                KeyCode::Enter => {
-                                    if app.selected_skill().is_some() {
+                        Tab::All | Tab::Installed => {
+                            if app.detail_focus {
+                                match key.code {
+                                    KeyCode::Char('j') | KeyCode::Down => app.detail_scroll += 1,
+                                    KeyCode::Char('k') | KeyCode::Up => {
+                                        app.detail_scroll = app.detail_scroll.saturating_sub(1);
+                                    }
+                                    KeyCode::PageDown => app.detail_scroll += 15,
+                                    KeyCode::PageUp => {
+                                        app.detail_scroll = app.detail_scroll.saturating_sub(15);
+                                    }
+                                    KeyCode::Left
+                                    | KeyCode::Char('h')
+                                    | KeyCode::Esc
+                                    | KeyCode::Tab => {
+                                        app.detail_focus = false;
+                                        app.detail_scroll = 0;
+                                    }
+                                    KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
+                                        if app.selected_skill().is_some() =>
+                                    {
                                         app.mode = Mode::Action;
                                         app.action_idx = 0;
                                         app.status_msg = None;
                                     }
+                                    _ => {}
                                 }
-                                KeyCode::PageDown => app.page_selection(15, true),
-                                KeyCode::PageUp => app.page_selection(15, false),
-                                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                                    app.page_selection(10, true);
-                                }
-                                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                                    app.page_selection(10, false);
-                                }
-                                KeyCode::Char('G') | KeyCode::End => {
-                                    if !app.filtered.is_empty() {
-                                        app.list_state.select(Some(app.filtered.len() - 1));
+                            } else {
+                                match key.code {
+                                    KeyCode::Char('/') => {
+                                        app.mode = Mode::Search;
+                                        app.status_msg = None;
                                     }
-                                }
-                                KeyCode::Char('g') | KeyCode::Home => {
-                                    if !app.filtered.is_empty() {
-                                        app.list_state.select(Some(0));
+                                    KeyCode::Char('j') | KeyCode::Down => app.move_selection(1),
+                                    KeyCode::Char('k') | KeyCode::Up => app.move_selection(-1),
+                                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => {
+                                        app.detail_focus = true;
+                                        app.detail_scroll = 0;
                                     }
+                                    KeyCode::Enter => {
+                                        if app.selected_skill().is_some() {
+                                            app.mode = Mode::Action;
+                                            app.action_idx = 0;
+                                            app.status_msg = None;
+                                        }
+                                    }
+                                    KeyCode::PageDown => app.page_selection(15, true),
+                                    KeyCode::PageUp => app.page_selection(15, false),
+                                    KeyCode::Char('d')
+                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                    {
+                                        app.page_selection(10, true);
+                                    }
+                                    KeyCode::Char('u')
+                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                    {
+                                        app.page_selection(10, false);
+                                    }
+                                    KeyCode::Char('G') | KeyCode::End => {
+                                        if !app.filtered.is_empty() {
+                                            app.list_state.select(Some(app.filtered.len() - 1));
+                                        }
+                                    }
+                                    KeyCode::Char('g') | KeyCode::Home => {
+                                        if !app.filtered.is_empty() {
+                                            app.list_state.select(Some(0));
+                                        }
+                                    }
+                                    KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
+                                        app.search.clear();
+                                        app.status_msg = None;
+                                        app.apply_filter();
+                                    }
+                                    _ => {}
                                 }
-                                KeyCode::Esc | KeyCode::Left | KeyCode::Char('h') => {
-                                    app.search.clear();
-                                    app.status_msg = None;
-                                    app.apply_filter();
-                                }
-                                _ => {}
                             }
-                        },
+                        }
                         Tab::Categories => match key.code {
                             KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab | KeyCode::Enter => {
                                 if !app.cat_focus_right {
@@ -1575,7 +1743,8 @@ fn run_loop(
                                     }
                                     KeyCode::Char('j') | KeyCode::Down => {
                                         let len = app.get_profile_actions().len();
-                                        app.prof_action_idx = (app.prof_action_idx + 1).min(len - 1);
+                                        app.prof_action_idx =
+                                            (app.prof_action_idx + 1).min(len - 1);
                                     }
                                     KeyCode::Char('k') | KeyCode::Up => {
                                         app.prof_action_idx = app.prof_action_idx.saturating_sub(1);
@@ -1593,11 +1762,15 @@ fn run_loop(
                                 }
                             } else {
                                 match key.code {
-                                    KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab | KeyCode::Enter => {
+                                    KeyCode::Right
+                                    | KeyCode::Char('l')
+                                    | KeyCode::Tab
+                                    | KeyCode::Enter => {
                                         if !app.prof_focus_right {
                                             app.prof_focus_right = true;
                                         } else {
-                                            let has_items = !app.prof_skills.is_empty() || !app.prof_list.is_empty();
+                                            let has_items = !app.prof_skills.is_empty()
+                                                || !app.prof_list.is_empty();
                                             if has_items {
                                                 app.prof_action_mode = true;
                                                 app.prof_action_idx = 0;
@@ -1680,7 +1853,11 @@ mod tests {
             tags: Some("test".into()),
             triggers: None,
             source_url: None,
-            content: if has_content { Some("# Test".into()) } else { None },
+            content: if has_content {
+                Some("# Test".into())
+            } else {
+                None
+            },
             quality_score: 75,
             component_type: "skill".into(),
             category: Some("dev".into()),
@@ -1736,7 +1913,7 @@ mod tests {
     fn test_quality_bar_rendering() {
         let spans = quality_bar(80, 10);
         assert_eq!(spans.len(), 3); // filled + empty + score text
-        // 80% of 10 = 8 filled blocks
+                                    // 80% of 10 = 8 filled blocks
         let filled_text = &spans[0];
         assert_eq!(filled_text.content.chars().count(), 8);
     }

@@ -235,7 +235,11 @@ pub async fn search(
 
     for s in &results {
         let indicator = install_indicator(&s.name, s.content.as_deref());
-        let pin = if db.is_pinned(&s.full_name) { " [pinned]" } else { "" };
+        let pin = if db.is_pinned(&s.full_name) {
+            " [pinned]"
+        } else {
+            ""
+        };
         println!("[{indicator}] {:<40} {}{pin}", s.full_name, s.description);
         if let Some(tags) = &s.tags {
             println!("    tags: {tags}");
@@ -615,7 +619,8 @@ pub async fn stats() -> anyhow::Result<()> {
     }
     let size_mb = s.db_bytes as f64 / (1024.0 * 1024.0);
     println!("DB size:    {size_mb:.1} MB");
-    let location = if std::env::var_os("SKILL_STASH_DATA_DIR").is_some_and(|path| !path.is_empty()) {
+    let location = if std::env::var_os("SKILL_STASH_DATA_DIR").is_some_and(|path| !path.is_empty())
+    {
         "$SKILL_STASH_DATA_DIR/skills.db"
     } else {
         "~/.skill-stash/skills.db"
@@ -660,7 +665,10 @@ pub async fn repair() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    println!("Found {} skills with broken descriptions. Repairing...\n", broken.len());
+    println!(
+        "Found {} skills with broken descriptions. Repairing...\n",
+        broken.len()
+    );
     let mut repaired = 0;
 
     for skill in &broken {
@@ -1231,7 +1239,13 @@ pub async fn audit(name: &str, verbose: bool) -> anyhow::Result<()> {
             flagged += 1;
             total_findings += warnings.len();
             let severity = classify_severity(&warnings);
-            println!("  {:6} {}  ({} finding{})", severity, skill.full_name, warnings.len(), if warnings.len() == 1 { "" } else { "s" });
+            println!(
+                "  {:6} {}  ({} finding{})",
+                severity,
+                skill.full_name,
+                warnings.len(),
+                if warnings.len() == 1 { "" } else { "s" }
+            );
             for w in &warnings {
                 println!("         - {w}");
             }
@@ -1240,7 +1254,10 @@ pub async fn audit(name: &str, verbose: bool) -> anyhow::Result<()> {
 
     println!(
         "\nAudit complete: {} flagged, {} clean ({} total, {} findings)",
-        flagged, clean, with_content.len(), total_findings
+        flagged,
+        clean,
+        with_content.len(),
+        total_findings
     );
     if flagged > 0 {
         println!("Flagged skills have content that would be stripped on load.");
@@ -1260,23 +1277,23 @@ fn classify_severity(warnings: &[String]) -> &'static str {
         "tool_call",
         "tool_use",
     ];
-    let medium_patterns = [
-        "IMPORTANT",
-        "CRITICAL",
-        "Llama",
-        "<<SYS>>",
-        "zero-width",
-    ];
+    let medium_patterns = ["IMPORTANT", "CRITICAL", "Llama", "<<SYS>>", "zero-width"];
 
     for w in warnings {
         let lower = w.to_lowercase();
-        if high_patterns.iter().any(|p| lower.contains(&p.to_lowercase())) {
+        if high_patterns
+            .iter()
+            .any(|p| lower.contains(&p.to_lowercase()))
+        {
             return "\x1b[31mHIGH\x1b[0m";
         }
     }
     for w in warnings {
         let lower = w.to_lowercase();
-        if medium_patterns.iter().any(|p| lower.contains(&p.to_lowercase())) {
+        if medium_patterns
+            .iter()
+            .any(|p| lower.contains(&p.to_lowercase()))
+        {
             return "\x1b[33mMEDIUM\x1b[0m";
         }
     }
@@ -1329,7 +1346,10 @@ pub async fn sync(path: &str, export: bool, source_filter: Option<&str>) -> anyh
             exported += 1;
         }
         println!("Exported {exported} skills to {}", dir.display());
-        println!("Git-ready: cd {} && git init && git add -A && git commit -m 'skill sync'", dir.display());
+        println!(
+            "Git-ready: cd {} && git init && git add -A && git commit -m 'skill sync'",
+            dir.display()
+        );
     } else {
         // Import: read SKILL.md files from directory, upsert into DB
         if !dir.exists() {
@@ -1385,7 +1405,9 @@ pub async fn sync(path: &str, export: bool, source_filter: Option<&str>) -> anyh
                 source_id: source.to_string(),
                 description,
                 tags: crate::fetch::auto_tag(&name, ""),
-                triggers: fm.triggers.or_else(|| crate::fetch::auto_extract_triggers("")),
+                triggers: fm
+                    .triggers
+                    .or_else(|| crate::fetch::auto_extract_triggers("")),
                 source_url: Some(skill_path.to_string_lossy().to_string()),
                 content: Some(content),
                 quality_score: 0,
@@ -1442,7 +1464,10 @@ pub async fn init(dir: &str, generate: bool) -> anyhow::Result<()> {
         // Generate .skill-stash.json from activated skills
         let activated = crate::merge::list_activated(target).map_err(|e| anyhow::anyhow!(e))?;
         if activated.is_empty() {
-            println!("No activated skills in {}. Activate some first:", target.display());
+            println!(
+                "No activated skills in {}. Activate some first:",
+                target.display()
+            );
             println!("  skill-stash activate <name> --dir {dir}");
             return Ok(());
         }
@@ -1451,7 +1476,11 @@ pub async fn init(dir: &str, generate: bool) -> anyhow::Result<()> {
         });
         let json = serde_json::to_string_pretty(&manifest)?;
         std::fs::write(&config_path, &json)?;
-        println!("Generated {} ({} skills)", config_path.display(), activated.len());
+        println!(
+            "Generated {} ({} skills)",
+            config_path.display(),
+            activated.len()
+        );
         for name in &activated {
             println!("  - {name}");
         }
@@ -1485,7 +1514,11 @@ pub async fn init(dir: &str, generate: bool) -> anyhow::Result<()> {
     let mut missing = 0;
     let mut activated = 0;
 
-    println!("Initializing from {} ({} skills declared)", config_path.display(), skills.len());
+    println!(
+        "Initializing from {} ({} skills declared)",
+        config_path.display(),
+        skills.len()
+    );
     for skill_val in skills {
         let Some(skill_name) = skill_val.as_str() else {
             continue;
@@ -1520,9 +1553,7 @@ pub async fn init(dir: &str, generate: bool) -> anyhow::Result<()> {
         }
     }
 
-    println!(
-        "\nInit complete: {found} found, {activated} activated, {missing} missing",
-    );
+    println!("\nInit complete: {found} found, {activated} activated, {missing} missing",);
     if missing > 0 {
         println!("Add missing skills, then re-run: skill-stash init --dir {dir}");
     }
@@ -1589,8 +1620,13 @@ pub async fn pull(source: &str, list: bool, dry_run: bool) -> anyhow::Result<()>
     }
 
     // Resolve source to repo + path
-    let (repo, path, source_id) = if let Some(coll) = COLLECTIONS.iter().find(|c| c.name == source) {
-        (coll.repo.to_string(), coll.path.to_string(), coll.name.to_string())
+    let (repo, path, source_id) = if let Some(coll) = COLLECTIONS.iter().find(|c| c.name == source)
+    {
+        (
+            coll.repo.to_string(),
+            coll.path.to_string(),
+            coll.name.to_string(),
+        )
     } else if source.contains('/') && !source.starts_with("http") {
         // owner/repo format
         let parts: Vec<&str> = source.splitn(3, '/').collect();
@@ -1612,9 +1648,7 @@ pub async fn pull(source: &str, list: bool, dry_run: bool) -> anyhow::Result<()>
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
 
-    let tree_url = format!(
-        "https://api.github.com/repos/{repo}/git/trees/main?recursive=1"
-    );
+    let tree_url = format!("https://api.github.com/repos/{repo}/git/trees/main?recursive=1");
     let resp = client
         .get(&tree_url)
         .header("User-Agent", "skill-stash")
@@ -1624,9 +1658,8 @@ pub async fn pull(source: &str, list: bool, dry_run: bool) -> anyhow::Result<()>
 
     if !resp.status().is_success() {
         // Try 'master' branch if 'main' fails
-        let tree_url_master = format!(
-            "https://api.github.com/repos/{repo}/git/trees/master?recursive=1"
-        );
+        let tree_url_master =
+            format!("https://api.github.com/repos/{repo}/git/trees/master?recursive=1");
         let resp2 = client
             .get(&tree_url_master)
             .header("User-Agent", "skill-stash")
@@ -1634,12 +1667,31 @@ pub async fn pull(source: &str, list: bool, dry_run: bool) -> anyhow::Result<()>
             .send()
             .await?;
         if !resp2.status().is_success() {
-            anyhow::bail!("Failed to fetch repo tree: {} (tried main and master branches)", resp.status());
+            anyhow::bail!(
+                "Failed to fetch repo tree: {} (tried main and master branches)",
+                resp.status()
+            );
         }
-        return pull_from_tree(&client, &resp2.json().await?, &repo, &path, &source_id, dry_run).await;
+        return pull_from_tree(
+            &client,
+            &resp2.json().await?,
+            &repo,
+            &path,
+            &source_id,
+            dry_run,
+        )
+        .await;
     }
 
-    pull_from_tree(&client, &resp.json().await?, &repo, &path, &source_id, dry_run).await
+    pull_from_tree(
+        &client,
+        &resp.json().await?,
+        &repo,
+        &path,
+        &source_id,
+        dry_run,
+    )
+    .await
 }
 
 async fn pull_from_tree(
@@ -1651,7 +1703,10 @@ async fn pull_from_tree(
     dry_run: bool,
 ) -> anyhow::Result<()> {
     let empty = vec![];
-    let entries = tree.get("tree").and_then(|t| t.as_array()).unwrap_or(&empty);
+    let entries = tree
+        .get("tree")
+        .and_then(|t| t.as_array())
+        .unwrap_or(&empty);
 
     // Find markdown files under the path prefix
     let skill_files: Vec<&str> = entries
@@ -1693,9 +1748,7 @@ async fn pull_from_tree(
     let mut failed = 0;
 
     for file_path in &skill_files {
-        let raw_url = format!(
-            "https://raw.githubusercontent.com/{repo}/main/{file_path}"
-        );
+        let raw_url = format!("https://raw.githubusercontent.com/{repo}/main/{file_path}");
         let resp = client
             .get(&raw_url)
             .header("User-Agent", "skill-stash")
@@ -1706,10 +1759,14 @@ async fn pull_from_tree(
             Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
             _ => {
                 // Try master branch
-                let raw_url_master = format!(
-                    "https://raw.githubusercontent.com/{repo}/master/{file_path}"
-                );
-                match client.get(&raw_url_master).header("User-Agent", "skill-stash").send().await {
+                let raw_url_master =
+                    format!("https://raw.githubusercontent.com/{repo}/master/{file_path}");
+                match client
+                    .get(&raw_url_master)
+                    .header("User-Agent", "skill-stash")
+                    .send()
+                    .await
+                {
                     Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
                     _ => {
                         eprintln!("  failed: {file_path}");
@@ -1776,9 +1833,7 @@ async fn pull_from_tree(
         }
     }
 
-    println!(
-        "\nPull complete: {added} added, {failed} failed from {repo}/{path_prefix}"
-    );
+    println!("\nPull complete: {added} added, {failed} failed from {repo}/{path_prefix}");
     Ok(())
 }
 
@@ -1882,8 +1937,7 @@ pub async fn undo() -> anyhow::Result<()> {
     match op_type.as_str() {
         "add" => match db.remove_skill(&skill_name) {
             Ok(true) => {
-                db.delete_operation(op_id)
-                    .map_err(|e| anyhow::anyhow!(e))?;
+                db.delete_operation(op_id).map_err(|e| anyhow::anyhow!(e))?;
                 println!("Undone: removed {skill_name} (was added)");
             }
             Ok(false) => println!("Skill '{skill_name}' already gone — nothing to undo."),
@@ -1896,8 +1950,7 @@ pub async fn undo() -> anyhow::Result<()> {
             if let Some((latest_ver, _, _)) = versions.first() {
                 match db.rollback_to_version(&skill_name, *latest_ver) {
                     Ok(true) => {
-                        db.delete_operation(op_id)
-                            .map_err(|e| anyhow::anyhow!(e))?;
+                        db.delete_operation(op_id).map_err(|e| anyhow::anyhow!(e))?;
                         println!("Undone: rolled back {skill_name} to version {latest_ver}");
                     }
                     Ok(false) => println!("Version {latest_ver} not found — cannot undo."),
