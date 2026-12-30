@@ -1,3 +1,4 @@
+use crate::diagnostics::{record, Event};
 use rusqlite::{params, Connection, Result as SqlResult};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -19,13 +20,16 @@ pub struct Database {
 
 impl Database {
     pub fn open() -> Result<Self, DbError> {
-        let path = db_path()?;
+        let path = db_path().inspect_err(|_| record(Event::DbOpenFailed))?;
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).ok();
+            std::fs::create_dir_all(parent)
+                .map_err(|e| DbError::NoDataDir(e.to_string()))
+                .inspect_err(|_| record(Event::DbOpenFailed))?;
         }
-        let conn = Connection::open(&path)?;
+        let conn = Connection::open(&path).inspect_err(|_| record(Event::DbOpenFailed))?;
         let db = Self { conn };
-        db.migrate()?;
+        db.migrate()
+            .inspect_err(|_| record(Event::DbSchemaFailed))?;
         Ok(db)
     }
 
@@ -1024,10 +1028,23 @@ fn skill_from_row(row: &rusqlite::Row) -> SkillRow {
     }
 }
 
-fn db_path() -> Result<PathBuf, DbError> {
+pub(crate) fn data_dir() -> Result<PathBuf, DbError> {
+    if let Some(path) = std::env::var_os("SKILL_STASH_DATA_DIR").filter(|path| !path.is_empty()) {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(DbError::NoDataDir(
+                "SKILL_STASH_DATA_DIR must be absolute".into(),
+            ));
+        }
+        return Ok(path);
+    }
     let base = directories::BaseDirs::new()
         .ok_or_else(|| DbError::NoDataDir("cannot determine home directory".into()))?;
-    Ok(base.home_dir().join(".skill-stash").join("skills.db"))
+    Ok(base.home_dir().join(".skill-stash"))
+}
+
+pub(crate) fn db_path() -> Result<PathBuf, DbError> {
+    Ok(data_dir()?.join("skills.db"))
 }
 
 fn dedup_results(results: Vec<SkillRow>) -> Vec<SkillRow> {

@@ -296,7 +296,7 @@ pub async fn add(source: &str, install: bool, scan: bool) -> anyhow::Result<()> 
             anyhow::bail!("File too large ({} bytes, max 512 KB)", meta.len());
         }
         let content = std::fs::read_to_string(path)?;
-        let fm = crate::fetch::parse_frontmatter(&content);
+        let fm = crate::fetch::parse_import_frontmatter(&content);
         let name = fm
             .name
             .unwrap_or_else(|| crate::fetch::name_from_source(source));
@@ -615,7 +615,12 @@ pub async fn stats() -> anyhow::Result<()> {
     }
     let size_mb = s.db_bytes as f64 / (1024.0 * 1024.0);
     println!("DB size:    {size_mb:.1} MB");
-    println!("DB path:    ~/.skill-stash/skills.db");
+    let location = if std::env::var_os("SKILL_STASH_DATA_DIR").is_some_and(|path| !path.is_empty()) {
+        "$SKILL_STASH_DATA_DIR/skills.db"
+    } else {
+        "~/.skill-stash/skills.db"
+    };
+    println!("DB path:    {location}");
     Ok(())
 }
 
@@ -816,40 +821,13 @@ pub async fn setup() -> anyhow::Result<()> {
 }
 
 pub async fn bug_report() -> anyhow::Result<()> {
-    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
-    let s = db.stats().map_err(|e| anyhow::anyhow!(e))?;
-    let h = db.health_check().map_err(|e| anyhow::anyhow!(e))?;
     println!("skill-stash bug report");
-    println!("Version:  {}", env!("CARGO_PKG_VERSION"));
-    println!("OS:       {}", std::env::consts::OS);
-    println!("Arch:     {}", std::env::consts::ARCH);
-    println!(
-        "Skills:   {} total, {} with content",
-        s.total, s.with_content
-    );
-    println!("Quality:  avg {:.0}", s.avg_quality);
-    println!("DB size:  {:.1} MB", s.db_bytes as f64 / 1024.0 / 1024.0);
-    println!(
-        "Health:   {}",
-        if h.fts_ok && h.issues.is_empty() {
-            "OK"
-        } else {
-            "ISSUES"
-        }
-    );
-    for issue in &h.issues {
-        println!("  - {issue}");
-    }
-    let ops = db.get_recent_ops(10).map_err(|e| anyhow::anyhow!(e))?;
-    if !ops.is_empty() {
-        println!("\nRecent operations:");
-        for (op, skill, time) in &ops {
-            println!("  {time}  {op:<10} {skill}");
-        }
-    }
-    println!("\nFull logs: skill-stash logs --export > logs.json");
-    println!("\nPaste this into your bug report at:");
-    println!("https://github.com/Harisathwik/skill-stash/issues/new?template=bug_report.yml");
+    println!("Version:   {}", env!("CARGO_PKG_VERSION"));
+    println!("OS:        {}", std::env::consts::OS);
+    println!("Arch:      {}", std::env::consts::ARCH);
+    println!("Database:  {}", crate::diagnostics::database_status());
+    crate::diagnostics::print_recent();
+    println!("\nReview before sharing privately. Nothing was uploaded.");
     Ok(())
 }
 
@@ -875,7 +853,8 @@ pub async fn logs(limit: usize, export: bool) -> anyhow::Result<()> {
         for (op, skill, time) in &ops {
             println!("  {time}  {op:<10} {skill}");
         }
-        println!("\nExport: skill-stash logs --export > logs.json");
+        println!("\nPrivate activity export: skill-stash logs --export > logs.json");
+        println!("For a report to share, use skill-stash bug-report.");
     }
     Ok(())
 }

@@ -1,3 +1,4 @@
+use crate::diagnostics::{record, Event};
 use anyhow::{bail, Context};
 
 pub struct FetchedSkill {
@@ -11,31 +12,22 @@ pub struct FetchedSkill {
 const MAX_SKILL_BYTES: usize = 512 * 1024;
 
 pub async fn fetch_skill(source: &str) -> anyhow::Result<FetchedSkill> {
-    let raw_url = to_raw_url(source)?;
+    let raw_url = to_raw_url(source).inspect_err(|_| record(Event::FetchInvalidSource))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(3))
-        .build()?;
+        .build()
+        .inspect_err(|_| record(Event::FetchRequestFailed))?;
 
     let (content, used_readme) = {
         let resp = client
             .get(&raw_url)
             .send()
             .await
+            .inspect_err(|_| record(Event::FetchRequestFailed))
             .context("HTTP fetch failed")?;
         if resp.status().is_success() {
-            let bytes = resp.bytes().await?;
-            if bytes.len() > MAX_SKILL_BYTES {
-                bail!(
-                    "Skill too large ({} bytes, max {})",
-                    bytes.len(),
-                    MAX_SKILL_BYTES
-                );
-            }
-            (
-                String::from_utf8(bytes.to_vec()).context("invalid UTF-8")?,
-                false,
-            )
+            (read_skill_body(resp).await?, false)
         } else {
             // Fallback: try README.md at the same path
             let readme_url = raw_url.replace("/SKILL.md", "/README.md");
@@ -43,26 +35,17 @@ pub async fn fetch_skill(source: &str) -> anyhow::Result<FetchedSkill> {
                 .get(&readme_url)
                 .send()
                 .await
+                .inspect_err(|_| record(Event::FetchRequestFailed))
                 .context("README fetch failed")?;
             if !resp2.status().is_success() {
+                record(Event::FetchHttpFailed);
                 bail!("HTTP {}: {} (also tried README.md)", resp.status(), raw_url);
             }
-            let bytes = resp2.bytes().await?;
-            if bytes.len() > MAX_SKILL_BYTES {
-                bail!(
-                    "Content too large ({} bytes, max {})",
-                    bytes.len(),
-                    MAX_SKILL_BYTES
-                );
-            }
-            (
-                String::from_utf8(bytes.to_vec()).context("invalid UTF-8")?,
-                true,
-            )
+            (read_skill_body(resp2).await?, true)
         }
     };
 
-    let fm = parse_frontmatter(&content);
+    let fm = parse_import_frontmatter(&content);
     let name = fm.name.unwrap_or_else(|| name_from_source(source));
     let description = fm.description.unwrap_or_else(|| {
         if used_readme {
@@ -87,6 +70,24 @@ pub async fn fetch_skill(source: &str) -> anyhow::Result<FetchedSkill> {
         content,
         name,
     })
+}
+
+async fn read_skill_body(resp: reqwest::Response) -> anyhow::Result<String> {
+    let bytes = resp
+        .bytes()
+        .await
+        .inspect_err(|_| record(Event::FetchRequestFailed))?;
+    if bytes.len() > MAX_SKILL_BYTES {
+        record(Event::ParseContentTooLarge);
+        bail!(
+            "Content too large ({} bytes, max {})",
+            bytes.len(),
+            MAX_SKILL_BYTES
+        );
+    }
+    String::from_utf8(bytes.to_vec())
+        .inspect_err(|_| record(Event::ParseInvalidUtf8))
+        .context("invalid UTF-8")
 }
 
 fn to_raw_url(source: &str) -> anyhow::Result<String> {
@@ -234,6 +235,15 @@ pub struct Frontmatter {
     pub name: Option<String>,
     pub description: Option<String>,
     pub triggers: Option<String>,
+    unclosed: bool,
+}
+
+pub(crate) fn parse_import_frontmatter(content: &str) -> Frontmatter {
+    let frontmatter = parse_frontmatter(content);
+    if frontmatter.unclosed {
+        record(Event::ParseFrontmatterUnclosed);
+    }
+    frontmatter
 }
 
 pub fn parse_frontmatter(content: &str) -> Frontmatter {
@@ -246,6 +256,7 @@ pub fn parse_frontmatter(content: &str) -> Frontmatter {
             name,
             description,
             triggers,
+            unclosed: false,
         };
     }
     let after_first = &content[3..];
@@ -254,6 +265,7 @@ pub fn parse_frontmatter(content: &str) -> Frontmatter {
             name,
             description,
             triggers,
+            unclosed: true,
         };
     };
     let block = &after_first[..end];
@@ -302,6 +314,7 @@ pub fn parse_frontmatter(content: &str) -> Frontmatter {
         name,
         description,
         triggers,
+        unclosed: false,
     }
 }
 

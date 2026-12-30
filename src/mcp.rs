@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::db::Database;
+use crate::diagnostics::{record, Event};
 use crate::sanitize::sanitize_skill_content;
 
 pub struct SkillStashServer {
@@ -174,7 +175,11 @@ impl SkillStashServer {
                 }))
                 .unwrap_or_else(|e| format!("Serialization error: {e}"))
             }
-            Err(e) => format!("Search error: {e}"),
+            Err(e) => {
+                drop(db);
+                record(Event::McpSearchFailed);
+                format!("Search error: {e}")
+            }
         }
     }
 
@@ -203,7 +208,11 @@ impl SkillStashServer {
                 }
             }
             Ok(None) => format!("Skill '{}' not found. Try search_skills first.", p.name),
-            Err(e) => format!("Database error: {e}"),
+            Err(e) => {
+                drop(db);
+                record(Event::McpLoadFailed);
+                format!("Database error: {e}")
+            }
         }
     }
 
@@ -263,10 +272,16 @@ impl SkillStashServer {
                             let _ = db.mark_installed(&full_name, &p.to_string_lossy());
                             format!("Installed {full_name} to {}", p.display())
                         } else {
+                            drop(db);
+                            record(Event::McpInstallWriteFailed);
                             format!("Installed {full_name} (DB only, disk write failed)")
                         }
                     }
-                    Err(e) => format!("DB error: {e}"),
+                    Err(e) => {
+                        drop(db);
+                        record(Event::McpInstallFailed);
+                        format!("DB error: {e}")
+                    }
                 }
             }
             Err(e) => format!("Failed to fetch: {e}"),
@@ -351,15 +366,25 @@ impl ServerHandler for SkillStashServer {
 }
 
 pub async fn serve() -> anyhow::Result<()> {
-    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let db = Database::open().inspect_err(|_| record(Event::McpStartFailed))?;
     let server = SkillStashServer {
         tool_router: SkillStashServer::tool_router(),
         db: Mutex::new(db),
     };
 
     let transport = rmcp::transport::io::stdio();
-    let service = server.serve(transport).await?;
-    service.waiting().await?;
+    let service = server
+        .serve(transport)
+        .await
+        .inspect_err(|_| record(Event::McpStartFailed))?;
+    let reason = service
+        .waiting()
+        .await
+        .inspect_err(|_| record(Event::McpSessionFailed))?;
+    if let rmcp::service::QuitReason::JoinError(error) = reason {
+        record(Event::McpSessionFailed);
+        return Err(error.into());
+    }
     Ok(())
 }
 

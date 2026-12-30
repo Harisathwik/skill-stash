@@ -3,10 +3,10 @@
 ## Build from source
 
 ```bash
-cargo build --release
+cargo build --release --locked
 ```
 
-Requires Rust 1.74+ and a C linker (VS Build Tools on Windows, gcc on Linux/macOS).
+See the [installation requirements](README.md#install) for the Rust and C toolchains.
 
 ## Run tests
 
@@ -21,7 +21,7 @@ cargo fmt --check
 | File | Purpose |
 |------|---------|
 | `src/db.rs` | SQLite + FTS5 database: CRUD, search, stats, quality scoring |
-| `src/mcp.rs` | MCP stdio server: 5 tools exposed to AI agents |
+| `src/mcp.rs` | MCP stdio server and tools exposed to AI agents |
 | `src/fetch.rs` | GitHub URL fetching, frontmatter parsing, auto-tagging |
 | `src/sanitize.rs` | Prompt injection defense (system tags, role injection, ChatML) |
 | `src/cli.rs` | CLI command handlers |
@@ -72,4 +72,4 @@ Then: `skill-stash add path/to/SKILL.md`
 
 ## Reporting bugs
 
-Run `skill-stash bug-report` to generate diagnostics, then open an issue.
+Include your SkillStash version, OS, what you expected, and what happened. The `bug-report` output from version 1.0.0 can include search queries and skill names; do not attach it as-is. With 1.0.1 or later, preview the sanitized report before sharing it privately. Do not attach raw `logs --export` output.

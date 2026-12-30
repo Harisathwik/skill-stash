@@ -1,6 +1,6 @@
 [package]
 name = "skill-stash"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Personal skill library for AI agents — collect, discover, and load skills on demand via MCP"
 license = "MIT"
@@ -8,7 +8,17 @@ repository = "https://github.com/Harisathwik/skill-stash"
 keywords = ["mcp", "ai", "skills", "agent", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
-rust-version = "1.74"
+rust-version = "1.88"
+include = [
+    "/src/**",
+    "/starter-packs/*.json",
+    "/tests/**",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+    "/CONTRIBUTING.md",
+    "/CODE_OF_CONDUCT.md",
+]
 
 [[bin]]
 name = "skill-stash"

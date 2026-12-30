@@ -1,5 +1,6 @@
 mod cli;
 mod db;
+mod diagnostics;
 mod embed;
 mod fetch;
 mod interactive;
@@ -82,7 +83,7 @@ enum Cli {
         /// Number of entries (default: 50)
         #[arg(short = 'n', long, default_value_t = 50)]
         limit: usize,
-        /// Export as JSON for bug reports
+        /// Export private activity as JSON (may include search queries and skill names)
         #[arg(long)]
         export: bool,
     },
@@ -95,7 +96,7 @@ enum Cli {
     Repair,
     /// Show usage patterns: most-loaded skills, recent activity
     Usage,
-    /// Generate a bug report with system info
+    /// Preview a shareable report with system info and local diagnostic codes
     BugReport,
     /// Pull skills from a public collection (GitHub repo)
     Pull {

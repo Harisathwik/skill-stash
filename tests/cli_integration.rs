@@ -1,7 +1,14 @@
+use std::path::Path;
 use std::process::Command;
 
 fn skill_stash() -> Command {
     Command::new(env!("CARGO_BIN_EXE_skill-stash"))
+}
+
+fn skill_stash_in(data_dir: &Path) -> Command {
+    let mut command = skill_stash();
+    command.env("SKILL_STASH_DATA_DIR", data_dir);
+    command
 }
 
 // ── Basics ────────────────────────────────────────────
@@ -215,12 +222,147 @@ fn test_usage() {
 // ── Bug Report ────────────────────────────────────────
 
 #[test]
-fn test_bug_report() {
-    let out = skill_stash().arg("bug-report").output().unwrap();
-    assert!(out.status.success());
-    let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("skill-stash"));
-    assert!(s.contains("OS:") || s.contains("os"));
+fn test_bug_report_after_serve_fails_with_corrupt_database() {
+    let dir = tempfile::Builder::new()
+        .prefix("private-corrupt-db-path-")
+        .tempdir()
+        .unwrap();
+    std::fs::write(dir.path().join("skills.db"), [b'x'; 4096]).unwrap();
+
+    let serve = skill_stash_in(dir.path()).arg("serve").output().unwrap();
+    assert!(!serve.status.success());
+    assert!(serve.stdout.is_empty(), "serve must reserve stdout for MCP");
+
+    let report = skill_stash_in(dir.path())
+        .arg("bug-report")
+        .output()
+        .unwrap();
+    assert!(report.status.success(), "{:?}", report);
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    let stderr = String::from_utf8_lossy(&report.stderr);
+    assert!(stdout.contains("Database:  UNAVAILABLE"), "{stdout}");
+    assert!(stdout.contains("db_schema_failed"), "{stdout}");
+    for text in [&stdout, &stderr] {
+        assert!(!text.contains("private-corrupt-db-path"));
+        assert!(!text.to_ascii_lowercase().contains("file is not a database"));
+    }
+}
+
+#[test]
+fn test_bug_report_keeps_private_activity_out_of_safe_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let skill = dir.path().join("private-skill-path.md");
+    std::fs::write(
+        &skill,
+        "---\nname: private-skill-name\ndescription: Test skill\n---\n\nprivate-skill-content\n",
+    )
+    .unwrap();
+    let malformed = dir.path().join("private-malformed.md");
+    std::fs::write(&malformed, "---\nname: private-malformed\n").unwrap();
+    let imported = skill_stash_in(dir.path())
+        .arg("add")
+        .arg(&malformed)
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{:?}", imported);
+    let add = skill_stash_in(dir.path())
+        .arg("add")
+        .arg(&skill)
+        .output()
+        .unwrap();
+    assert!(add.status.success(), "{:?}", add);
+
+    skill_stash_in(dir.path())
+        .args(["add", "https://example.invalid/private-sentinel"])
+        .output()
+        .unwrap();
+    let logs = skill_stash_in(dir.path())
+        .args(["logs", "--export"])
+        .output()
+        .unwrap();
+    assert!(logs.status.success(), "{:?}", logs);
+    assert!(String::from_utf8_lossy(&logs.stdout).contains("private-skill-name@local"));
+
+    let report = skill_stash_in(dir.path())
+        .arg("bug-report")
+        .output()
+        .unwrap();
+    assert!(report.status.success(), "{:?}", report);
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    let stderr = String::from_utf8_lossy(&report.stderr);
+    assert!(stdout.contains("Database:  PRESENT (header only)"), "{stdout}");
+    assert!(stdout.contains("fetch_invalid_source"), "{stdout}");
+    assert!(stdout.contains("parse_frontmatter_unclosed"), "{stdout}");
+    for private in [
+        "private-skill-name",
+        "private-skill-path",
+        "private-skill-content",
+        "private-malformed",
+        "example.invalid",
+        "private-sentinel",
+        "Not a GitHub URL or owner/repo path",
+    ] {
+        assert!(
+            !stdout.contains(private) && !stderr.contains(private),
+            "report leaked {private}"
+        );
+    }
+}
+
+#[test]
+fn test_bug_report_does_not_touch_wal_database_when_diagnostics_are_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("skills.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE skills (id INTEGER);")
+        .unwrap();
+    drop(conn);
+    std::fs::write(dir.path().join("diagnostics.sqlite3"), b"not a database").unwrap();
+    let report = skill_stash_in(dir.path())
+        .arg("bug-report")
+        .output()
+        .unwrap();
+    assert!(report.status.success(), "{report:?}");
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    assert!(stdout.contains("Database:  PRESENT (header only)"), "{stdout}");
+    assert!(stdout.contains("Diagnostics: unavailable"), "{stdout}");
+    assert!(!dir.path().join("skills.db-wal").exists());
+    assert!(!dir.path().join("skills.db-shm").exists());
+}
+
+#[test]
+fn test_bug_report_after_mcp_handshake_is_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let serve = skill_stash_in(dir.path()).arg("serve").output().unwrap();
+    assert!(!serve.status.success());
+    assert!(serve.stdout.is_empty());
+
+    let report = skill_stash_in(dir.path())
+        .arg("bug-report")
+        .output()
+        .unwrap();
+    assert!(report.status.success(), "{report:?}");
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    assert!(stdout.contains("mcp_start_failed"), "{stdout}");
+    assert!(!stdout.contains("db_open_failed"), "{stdout}");
+}
+
+#[test]
+fn test_bug_report_does_not_create_missing_database() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let report = skill_stash_in(dir.path())
+        .arg("bug-report")
+        .output()
+        .unwrap();
+    assert!(report.status.success(), "{:?}", report);
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    assert!(stdout.contains("Database:  NOT FOUND"), "{stdout}");
+    assert!(
+        stdout.contains("Version:") && stdout.contains("OS:"),
+        "{stdout}"
+    );
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }
 
 // ── Pin/Unpin ─────────────────────────────────────────

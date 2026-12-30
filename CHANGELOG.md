@@ -5,13 +5,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-30
+
+### Added
+- Keep up to 100 local diagnostic warnings and errors without collecting skill content, search terms, paths, URLs, or raw error messages.
+
+### Fixed
+- `bug-report` no longer includes private activity and still works when the skill database is missing or unreadable. Review the report before sharing it; nothing is uploaded automatically.
+
+## [1.0.0] - 2026-12-30
+
 ### Added
 - Auto-generate tags and triggers when adding skills (keyword extraction from name/description)
 - README.md fallback when SKILL.md returns 404 on GitHub fetch
 - Attribution: source URLs for all skills, `[+]/[-]` content indicators in search
 - Usage tracking: operation log, use_count, `usage` CLI command
 - Local file add: `skill-stash add path/to/SKILL.md`
-- `bug-report` CLI command for diagnostics
+- `bug-report` CLI command for diagnostics. Its 1.0.0 output includes raw activity; do not share it as-is.
 - GitHub Issue templates (bug report, feature request, skill request)
 - CONTRIBUTING.md, CODE_OF_CONDUCT.md
 

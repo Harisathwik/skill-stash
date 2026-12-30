@@ -2,7 +2,7 @@
 
 Personal skill library for AI agents — collect, discover, and load skills on demand via MCP.
 
-> Your agent searches 660+ skills via hybrid BM25 + semantic search and loads them for one conversation only. Zero persistent token cost.
+> Your agent searches your local skill collection via BM25 and optional semantic search, then loads only the skills it needs for the conversation.
 
 ## Why
 
@@ -10,18 +10,30 @@ AI agents have access to hundreds of skills but no good way to find the right on
 
 ## Quick start
 
-### Build from source
+### Install
+
+Building with Cargo requires Rust and Cargo 1.88 or newer and a C toolchain for bundled SQLite (Visual Studio Build Tools on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS).
+
+From [crates.io](https://crates.io/crates/skill-stash):
+
+```bash
+cargo install skill-stash --locked
+```
+
+Or from a Git checkout:
 
 ```bash
 git clone https://github.com/Harisathwik/skill-stash
 cd skill-stash
-cargo build --release
+cargo install --path . --locked
 ```
 
 ### Add to Claude Code
 
+Ensure Cargo's install directory (`~/.cargo/bin` by default) is on the `PATH` Claude Code inherits, or replace `skill-stash` below with the absolute path to the installed binary.
+
 ```bash
-claude mcp add skill-stash -- /path/to/skill-stash serve
+claude mcp add skill-stash -- skill-stash serve
 ```
 
 ### Seed your collection
@@ -67,7 +79,7 @@ skill-stash reindex
 - **Starter packs** — 30 curated skills across 6 categories, embedded in the binary
 - **Import/export** — JSON or Agent Skills Discovery v0.2.0 format
 
-## MCP tools (5)
+## MCP tools
 
 | Tool | Description |
 |------|-------------|
@@ -76,8 +88,10 @@ skill-stash reindex
 | `install_skill` | Download from GitHub URL, extract metadata, add to collection |
 | `remove_skill` | Delete a skill from the collection |
 | `collection_stats` | Total count, content count, embedding count, avg quality |
+| `get_session_skills` | List skills in the active profile |
+| `recommend_for_project` | Suggest skills based on a project's tech stack |
 
-## CLI commands (27)
+## Common CLI commands
 
 | Command | Description |
 |---------|-------------|
@@ -109,6 +123,16 @@ skill-stash reindex
 | `reindex` | Generate semantic embeddings via Ollama |
 | `prune [--dry-run]` | Remove unused skills |
 
+## Troubleshooting and privacy
+
+**On 1.0.0:** Do not share raw `bug-report` output. It can contain recent search queries and skill names. Upgrade to 1.0.1 or later before sharing a report.
+
+**On 1.0.1 or later:** Run `skill-stash bug-report` after an issue. It shows the app version, OS, whether the skill database file has a readable SQLite header, and up to 10 recent diagnostic codes. Preview the output and share it privately with a short description of what you expected and what happened. Nothing is sent automatically. Use `skill-stash health` for a deeper local database check.
+
+SkillStash retains up to 100 local diagnostic events in `~/.skill-stash/diagnostics.sqlite3`. Each event contains a timestamp, app version, and fixed code, not search queries, skill names or content, raw errors, paths, URLs, or credentials. If the system clock is stable, repeated occurrences of the same code are limited to one write attempt per minute per process. To clear the log, close SkillStash and its MCP servers, then remove `diagnostics.sqlite3`; leave `skills.db` alone. Set `SKILL_STASH_DATA_DIR` to an absolute path to change the directory for both files.
+
+`skill-stash logs --export` is separate, private activity history. It can contain raw search queries and skill names. Do not attach it to a bug report without reviewing it.
+
 ## Security
 
 Loaded skill content passes through a sanitizer that strips:
@@ -134,9 +158,9 @@ Warnings are prepended to content so the agent sees what was removed.
 - **SQLite + FTS5** with BM25 ranking, WAL mode, bundled (no system SQLite needed)
 - **Ollama embeddings** for semantic search (optional, graceful fallback to BM25)
 - **rmcp** (Anthropic's MCP SDK) — stdio transport, spawns with session, dies with session
-- **12 source modules**: db, mcp, cli, fetch, sanitize, embed, packs, merge, tui, interactive, recommend, main
+- **Local diagnostics** — bounded, shareable error codes stored separately from the skill database
 
-All state lives in `~/.skill-stash/skills.db`. Embeddings in `skill_embeddings` table.
+Skills, embeddings, and activity history are stored in `~/.skill-stash/skills.db` by default. Diagnostic events use a separate local database.
 
 ## Contributing
 
