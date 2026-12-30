@@ -258,16 +258,43 @@ pub fn parse_frontmatter(content: &str) -> Frontmatter {
     };
     let block = &after_first[..end];
 
-    for line in block.lines() {
+    let lines: Vec<&str> = block.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
         if let Some((key, val)) = line.split_once(':') {
             let key = key.trim();
             let val = val.trim().trim_matches('"').trim_matches('\'');
+            // Handle YAML block scalars: >-, >, |
+            let resolved = if val == ">" || val == ">-" || val == "|" {
+                let mut multi = Vec::new();
+                let mut j = i + 1;
+                while j < lines.len() {
+                    let next = lines[j];
+                    if next.starts_with(' ') || next.starts_with('\t') {
+                        multi.push(next.trim());
+                    } else {
+                        break;
+                    }
+                    j += 1;
+                }
+                i = j;
+                if multi.is_empty() {
+                    continue;
+                }
+                multi.join(" ")
+            } else {
+                i += 1;
+                val.to_string()
+            };
             match key {
-                "name" => name = Some(val.to_string()),
-                "description" => description = Some(val.to_string()),
-                "triggers" => triggers = Some(val.to_string()),
+                "name" => name = Some(resolved),
+                "description" => description = Some(resolved),
+                "triggers" => triggers = Some(resolved),
                 _ => {}
             }
+        } else {
+            i += 1;
         }
     }
 
@@ -295,6 +322,25 @@ mod tests {
     fn test_frontmatter_no_frontmatter() {
         let fm = parse_frontmatter("# Just a heading\nSome text.");
         assert!(fm.name.is_none());
+    }
+
+    #[test]
+    fn test_frontmatter_yaml_block_scalar() {
+        let content = "---\nname: firebase-basics\ndescription: >-\n  Provides foundational Firebase CLI setup,\n  CLI installation and login.\ntriggers: |\n  firebase setup\n  firebase init\n---\n\n# Content";
+        let fm = parse_frontmatter(content);
+        assert_eq!(fm.name.unwrap(), "firebase-basics");
+        let desc = fm.description.unwrap();
+        assert!(desc.contains("Provides foundational Firebase"));
+        assert!(desc.contains("CLI installation"));
+        let triggers = fm.triggers.unwrap();
+        assert!(triggers.contains("firebase setup"));
+    }
+
+    #[test]
+    fn test_frontmatter_block_scalar_folded() {
+        let content = "---\nname: test\ndescription: >\n  First line\n  second line\n---\n";
+        let fm = parse_frontmatter(content);
+        assert_eq!(fm.description.unwrap(), "First line second line");
     }
 
     #[test]

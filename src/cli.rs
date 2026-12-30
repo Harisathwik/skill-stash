@@ -642,6 +642,44 @@ pub async fn import(file: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn repair() -> anyhow::Result<()> {
+    let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
+    let skills = db.list_all().map_err(|e| anyhow::anyhow!(e))?;
+    let broken: Vec<_> = skills
+        .iter()
+        .filter(|s| matches!(s.description.as_str(), ">" | ">-" | "|" | ""))
+        .collect();
+
+    if broken.is_empty() {
+        println!("No broken descriptions found. All skills healthy.");
+        return Ok(());
+    }
+
+    println!("Found {} skills with broken descriptions. Repairing...\n", broken.len());
+    let mut repaired = 0;
+
+    for skill in &broken {
+        if let Some(content) = &skill.content {
+            let fm = crate::fetch::parse_frontmatter(content);
+            if let Some(desc) = fm.description {
+                if desc != skill.description && !desc.is_empty() {
+                    db.update_description(&skill.full_name, &desc)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                    let short: String = desc.chars().take(60).collect();
+                    println!("  repaired: {} → {short}...", skill.full_name);
+                    repaired += 1;
+                }
+            }
+        }
+    }
+
+    if repaired > 0 {
+        db.rebuild_fts().map_err(|e| anyhow::anyhow!(e))?;
+    }
+    println!("\nRepaired {repaired} of {} broken skills.", broken.len());
+    Ok(())
+}
+
 pub async fn health() -> anyhow::Result<()> {
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
     let h = db.health_check().map_err(|e| anyhow::anyhow!(e))?;

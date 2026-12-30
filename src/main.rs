@@ -91,6 +91,8 @@ enum Cli {
         /// Pack name (e.g. "security", "frontend") or "all"
         pack: String,
     },
+    /// Repair skills with broken metadata (re-parse frontmatter from content)
+    Repair,
     /// Show usage patterns: most-loaded skills, recent activity
     Usage,
     /// Generate a bug report with system info
@@ -301,6 +303,7 @@ async fn main() -> anyhow::Result<()> {
         Cli::Health => cli::health().await,
         Cli::Logs { limit, export } => cli::logs(limit, export).await,
         Cli::LoadPack { pack } => cli::load_pack(&pack).await,
+        Cli::Repair => cli::repair().await,
         Cli::Usage => cli::usage().await,
         Cli::BugReport => cli::bug_report().await,
         Cli::Update {

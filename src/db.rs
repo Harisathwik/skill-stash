@@ -558,6 +558,14 @@ impl Database {
             .unwrap_or(0)
     }
 
+    pub fn update_description(&self, full_name: &str, description: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE skills SET description = ?1 WHERE full_name = ?2",
+            params![description, full_name],
+        )?;
+        Ok(())
+    }
+
     pub fn update_skill_content(
         &self,
         full_name: &str,
