@@ -2,11 +2,7 @@
 
 Personal skill library for AI agents — collect, discover, and load skills on demand via MCP.
 
-> The only context file in this repo. Every harness reads `AGENTS.md`. Don't add CLAUDE.md or GEMINI.md copies.
-> Personal rules: `D:/Sathwik/Notes/00-profile/AGENT-PROFILE.md` · Notes hub: `D:/Sathwik/Notes/27-skill-stash/README.md`
-
-## Status
-Phase: **Phase 2 complete → Phase 3** (see `D:/Sathwik/Notes/00-profile/DELIVERY-PROTOCOL.md`) · Tracker: `TASKS.md`
+> Keep repository-specific agent instructions in this file. See `TASKS.md` for the project backlog.
 
 ## Docs (owned here; Notes links to them, never copies them)
 - `docs/ARCHITECTURE.md`: problem, design, threat model, failure modes
@@ -37,7 +33,6 @@ Phase: **Phase 2 complete → Phase 3** (see `D:/Sathwik/Notes/00-profile/DELIVE
 - One binary, two modes: `skill-stash serve` (MCP stdio) and `skill-stash <subcommand>` (CLI).
 - All state in `~/.skill-stash/skills.db` (SQLite). No global env vars.
 - Secrets only in env / secret manager. `.env*` is git-ignored.
-- Production bar: `DELIVERY-PROTOCOL.md` §Production bar.
 - Commit format: `<type>: <description>` — Types: feat, fix, refactor, docs, test, chore, perf, ci
 - Tests: unit tests in-module (`#[cfg(test)]`), integration tests in `tests/`.
 
@@ -55,8 +50,7 @@ Phase: **Phase 2 complete → Phase 3** (see `D:/Sathwik/Notes/00-profile/DELIVE
 | Research | researcher | Competitor analysis, MCP spec changes |
 
 ## Design
-- CLI follows Inkwell: `D:/Sathwik/Notes/08-design-preferences/DESIGN.md`
-- Terminal output: clean, no color by default, `--color` flag to enable.
+- Terminal output should be concise and readable.
 - Error messages: specific, actionable, one line. No stack traces unless `--verbose`.
 
 ## Architecture summary
@@ -67,5 +61,3 @@ Phase: **Phase 2 complete → Phase 3** (see `D:/Sathwik/Notes/00-profile/DELIVE
 - **Extractor**: parse metadata from GitHub API, npm registry, SKILL.md frontmatter
 - **Sanitizer**: strip prompt injection patterns from skill bodies on load
 - **Starter packs**: 30 curated skills across 6 categories (JSON files)
-
-[claude-code/opus-4.6 · 2026-12-01]

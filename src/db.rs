@@ -1056,7 +1056,11 @@ fn dedup_results(results: Vec<SkillRow>) -> Vec<SkillRow> {
             if desc_key.len() < 20 || seen.len() < 20 {
                 return false;
             }
-            let matches = desc_key.chars().zip(seen.chars()).filter(|(a, b)| a == b).count();
+            let matches = desc_key
+                .chars()
+                .zip(seen.chars())
+                .filter(|(a, b)| a == b)
+                .count();
             let max_len = desc_key.len().max(seen.len());
             matches * 100 / max_len > 80
         });
@@ -1519,8 +1523,14 @@ mod tests {
     #[test]
     fn test_sanitize_fts_query() {
         assert_eq!(sanitize_fts_query("react OR vue"), "\"react\" OR \"vue\"");
-        assert_eq!(sanitize_fts_query("react (hooks)"), "\"react\" OR \"hooks\"");
-        assert_eq!(sanitize_fts_query("\"exact match\""), "\"exact\" OR \"match\"");
+        assert_eq!(
+            sanitize_fts_query("react (hooks)"),
+            "\"react\" OR \"hooks\""
+        );
+        assert_eq!(
+            sanitize_fts_query("\"exact match\""),
+            "\"exact\" OR \"match\""
+        );
         assert_eq!(sanitize_fts_query("NOT bad"), "\"bad\"");
         assert_eq!(sanitize_fts_query(""), "");
         assert_eq!(sanitize_fts_query("***"), "");

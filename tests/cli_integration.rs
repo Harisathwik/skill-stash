@@ -172,19 +172,13 @@ fn test_pull_unknown_collection() {
 
 #[test]
 fn test_profile_list() {
-    let out = skill_stash()
-        .args(["profile", "list"])
-        .output()
-        .unwrap();
+    let out = skill_stash().args(["profile", "list"]).output().unwrap();
     assert!(out.status.success());
 }
 
 #[test]
 fn test_profile_active() {
-    let out = skill_stash()
-        .args(["profile", "active"])
-        .output()
-        .unwrap();
+    let out = skill_stash().args(["profile", "active"]).output().unwrap();
     assert!(out.status.success());
 }
 
@@ -192,19 +186,13 @@ fn test_profile_active() {
 
 #[test]
 fn test_logs() {
-    let out = skill_stash()
-        .args(["logs", "-n", "5"])
-        .output()
-        .unwrap();
+    let out = skill_stash().args(["logs", "-n", "5"]).output().unwrap();
     assert!(out.status.success());
 }
 
 #[test]
 fn test_logs_export_json() {
-    let out = skill_stash()
-        .args(["logs", "--export"])
-        .output()
-        .unwrap();
+    let out = skill_stash().args(["logs", "--export"]).output().unwrap();
     assert!(out.status.success());
     let s = String::from_utf8_lossy(&out.stdout);
     // Should be valid JSON
@@ -290,7 +278,10 @@ fn test_bug_report_keeps_private_activity_out_of_safe_diagnostics() {
     assert!(report.status.success(), "{:?}", report);
     let stdout = String::from_utf8_lossy(&report.stdout);
     let stderr = String::from_utf8_lossy(&report.stderr);
-    assert!(stdout.contains("Database:  PRESENT (header only)"), "{stdout}");
+    assert!(
+        stdout.contains("Database:  PRESENT (header only)"),
+        "{stdout}"
+    );
     assert!(stdout.contains("fetch_invalid_source"), "{stdout}");
     assert!(stdout.contains("parse_frontmatter_unclosed"), "{stdout}");
     for private in [
@@ -324,7 +315,10 @@ fn test_bug_report_does_not_touch_wal_database_when_diagnostics_are_corrupt() {
         .unwrap();
     assert!(report.status.success(), "{report:?}");
     let stdout = String::from_utf8_lossy(&report.stdout);
-    assert!(stdout.contains("Database:  PRESENT (header only)"), "{stdout}");
+    assert!(
+        stdout.contains("Database:  PRESENT (header only)"),
+        "{stdout}"
+    );
     assert!(stdout.contains("Diagnostics: unavailable"), "{stdout}");
     assert!(!dir.path().join("skills.db-wal").exists());
     assert!(!dir.path().join("skills.db-shm").exists());
@@ -379,7 +373,11 @@ fn test_pin_nonexistent() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(combined.contains("not found") || combined.contains("Not found") || combined.contains("Skill"));
+    assert!(
+        combined.contains("not found")
+            || combined.contains("Not found")
+            || combined.contains("Skill")
+    );
 }
 
 // ── Conflicts ─────────────────────────────────────────
@@ -464,10 +462,7 @@ fn test_export_discovery() {
 
 #[test]
 fn test_prune_dry_run() {
-    let out = skill_stash()
-        .args(["prune", "--dry-run"])
-        .output()
-        .unwrap();
+    let out = skill_stash().args(["prune", "--dry-run"]).output().unwrap();
     assert!(out.status.success());
 }
 

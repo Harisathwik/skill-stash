@@ -82,14 +82,15 @@ pub(crate) fn record(event: Event) {
     };
     let now = now.as_secs();
     let last = &LAST_RECORDED[event as usize];
-    if last
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |previous| {
-            (previous == 0 || now < previous || now - previous >= REPEAT_INTERVAL_SECONDS)
-                .then_some(now)
-        })
-        .is_err()
-    {
-        return;
+    let mut previous = last.load(Ordering::Relaxed);
+    loop {
+        if previous != 0 && now >= previous && now - previous < REPEAT_INTERVAL_SECONDS {
+            return;
+        }
+        match last.compare_exchange_weak(previous, now, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(observed) => previous = observed,
+        }
     }
     let result = crate::db::data_dir()
         .map_err(anyhow::Error::from)

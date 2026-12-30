@@ -12,6 +12,18 @@ AI agents have access to hundreds of skills but no good way to find the right on
 
 ### Install
 
+#### Prebuilt binaries
+
+Download from [GitHub Releases](https://github.com/Harisathwik/skill-stash/releases). On Windows x64, run the updater from a checkout of this repository:
+
+```powershell
+.\scripts\install.ps1
+```
+
+It verifies the SHA-256 digest and version before replacing the executable. When replacing an existing binary, it prints the path to the retained rollback copy. Use `-Version v1.0.1` to pin a release or `-Destination <path-to-skill-stash.exe>` to update an existing MCP installation in place. Reconnect the MCP client afterward; for OMP, run `o2ctl mcp reconnect skill-stash` from its shell. The updater does not stop running clients or change their configuration.
+
+#### Build with Cargo
+
 Building with Cargo requires Rust and Cargo 1.88 or newer and a C toolchain for bundled SQLite (Visual Studio Build Tools on Windows, GCC or Clang on Linux, Xcode Command Line Tools on macOS).
 
 From [crates.io](https://crates.io/crates/skill-stash):

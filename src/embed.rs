@@ -50,8 +50,11 @@ pub fn embedding_to_bytes(embedding: &[f32]) -> Vec<u8> {
 
 pub fn bytes_to_embedding(bytes: &[u8]) -> Vec<f32> {
     bytes
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
         .collect()
 }
 
