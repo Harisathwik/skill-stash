@@ -362,3 +362,44 @@ pub async fn serve() -> anyhow::Result<()> {
     service.waiting().await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::SkillRow;
+
+    #[test]
+    fn test_load_preserves_skill_examples_without_security_warning() {
+        let content = ["Guest", "Member", "Admin", "Owner"]
+            .map(|role| {
+                let name = role.to_ascii_lowercase();
+                format!("```rust\nfn make_{name}() -> User {{\n    User::{role}\n}}\n```")
+            })
+            .join("\n\n");
+        let name = "rust-examples@local";
+        let db = Database::open_in_memory().unwrap();
+        db.add_skill(&SkillRow {
+            full_name: name.into(),
+            name: "rust-examples".into(),
+            source_id: "local".into(),
+            description: "Examples of matching Rust enum variants".into(),
+            tags: None,
+            triggers: None,
+            source_url: None,
+            content: Some(content.clone()),
+            quality_score: 0,
+            component_type: "skill".into(),
+            category: None,
+            topics: None,
+        })
+        .unwrap();
+        let server = SkillStashServer {
+            tool_router: SkillStashServer::tool_router(),
+            db: Mutex::new(db),
+        };
+
+        let loaded = server.load_skill(Parameters(LoadParams { name: name.into() }));
+
+        assert_eq!(loaded, content);
+    }
+}

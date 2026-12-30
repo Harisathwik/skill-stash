@@ -19,6 +19,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 - Search results now show source attribution and content status
 - MCP search returns `source` and `has_content` fields
 
+### Fixed
+- Loading a skill preserves repeated code delimiters, Markdown fences, and qualified identifiers like `User::Guest` in fenced Rust examples.
+- Tag stripping no longer panics or corrupts skill text when Unicode characters appear next to case-insensitive tags.
+
 ### Security
 - Sanitizer hardened: ChatML, Llama, tool-call XML, zero-width Unicode, Human:/User: roles
 - HTTP fetch: 30s timeout, 512KB cap, redirects disabled

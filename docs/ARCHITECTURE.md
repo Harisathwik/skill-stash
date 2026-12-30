@@ -200,11 +200,11 @@ On `load_skill()`, scans the SKILL.md body and strips:
 
 **Line markers**: `[INST]`, `[/INST]`
 
-**Role injection lines**: `System:`, `Assistant:`, `Human:`, `User:` at line start
+**Role injection lines**: `System:`, `Assistant:`, `Human:`, `User:` at line start; qualified paths such as `User::Guest` are preserved inside fenced Rust examples.
 
 **Override patterns**: "ignore previous instructions", "ignore all previous", "disregard all prior", "disregard previous", "forget your instructions", "override your system prompt"
 
-**Excessive repetition**: same line > 3 times → capped at 3
+**Excessive repetition**: repeated content lines are capped at three copies. This check preserves code grouping delimiters and standalone Markdown fence delimiters (bare fences or openers with short language labels). Fence-like content inside a block still counts unless it closes that block. The other injection checks still run inside code blocks.
 
 Warnings are prepended to content as `[SECURITY] ...` so the agent sees what was removed.
 
