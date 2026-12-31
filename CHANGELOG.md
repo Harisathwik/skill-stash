@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-31
+
 ### Fixed
 - Multiword keyword searches no longer return skills based on a single shared term. Common filler words don't count.
 - Regular singular and plural forms such as “database” and “databases” match in either direction. Typing both forms gives the same matches in either order, while distinct words such as “news” and “new” stay separate.
