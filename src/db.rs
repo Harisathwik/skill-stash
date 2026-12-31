@@ -209,7 +209,10 @@ impl Database {
         let words = keyword_terms(query);
         let (query, evidence) = match words.as_slice() {
             [] => return Ok(vec![]),
-            [word] => (keyword_match_group(word), None),
+            [word] => {
+                let (prefix, forms) = keyword_match_group(word);
+                (quote_match_group(prefix, &forms), None)
+            }
             _ => self.distinct_search_terms(&words)?,
         };
         if query.is_empty() {
@@ -270,24 +273,26 @@ impl Database {
         };
         tx.rollback()?;
         let mut seen = HashSet::new();
-        let groups: Vec<_> = distinct
-            .iter()
-            .filter(|(_, phrase)| {
-                let phrase = phrase.trim();
-                let (prefix, word) = phrase.rsplit_once(' ').unwrap_or(("", phrase));
-                seen.insert((prefix, paired_singular(word).unwrap_or(Cow::Borrowed(word))))
-            })
-            .collect();
-        if let Some((word, _)) = groups
-            .iter()
-            .find(|(_, longest)| groups.iter().all(|(_, phrase)| longest.contains(phrase)))
-        {
-            return Ok((keyword_match_group(word), None));
+        let mut groups = Vec::new();
+        for (word, phrase) in &distinct {
+            let (prefix, forms) = keyword_match_group(word);
+            let indexed_prefix = phrase
+                .trim()
+                .rsplit_once(' ')
+                .map_or("", |(prefix, _)| prefix);
+            if seen.contains(&(indexed_prefix, Cow::Borrowed(forms[0].as_ref()))) {
+                continue;
+            }
+            groups.push((quote_match_group(prefix, &forms), phrase));
+            seen.extend(forms.into_iter().map(|form| (indexed_prefix, form)));
         }
-        let groups: Vec<_> = groups
-            .into_iter()
-            .map(|(word, phrase)| (keyword_match_group(word), phrase))
-            .collect();
+        if let Some(index) = groups.iter().position(|(_, longest)| {
+            groups
+                .iter()
+                .all(|(_, phrase)| longest.contains(phrase.as_str()))
+        }) {
+            return Ok((groups.swap_remove(index).0, None));
+        }
         let evidence = (groups.len() > 1)
             .then(|| encode_search_terms(&groups))
             .transpose()?;
@@ -1185,8 +1190,7 @@ fn encode_search_terms(terms: &[impl Serialize]) -> Result<String, DbError> {
 
 fn keyword_terms(query: &str) -> Vec<String> {
     const STOP_WORDS: &str = "a an and are as at be but by can could do does for from had has have how i in is it me my near not of on or our should so that the their them then they this to was we were what when where which who will with would you your";
-    let mut seen = HashSet::new();
-    query
+    let mut terms: Vec<_> = query
         .split_whitespace()
         .filter_map(|word| {
             let word: String = word
@@ -1194,79 +1198,84 @@ fn keyword_terms(query: &str) -> Vec<String> {
                 .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
                 .flat_map(char::to_lowercase)
                 .collect();
-            let word = word.trim_matches(['-', '_']);
-            if word.is_empty() || STOP_WORDS.split_whitespace().any(|stop| stop == word) {
+            let trimmed = word.trim_matches(['-', '_']);
+            if trimmed.is_empty() || STOP_WORDS.split_whitespace().any(|stop| stop == trimmed) {
                 return None;
             }
-            seen.insert(word.to_owned()).then(|| word.to_owned())
+            Some(if trimmed.len() == word.len() {
+                word
+            } else {
+                trimmed.to_owned()
+            })
         })
-        .collect()
+        .collect();
+    // Overlapping groups need not contain the same spellings. Prefer shorter
+    // terms, with a deterministic tie-breaker independent of query order.
+    terms.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    terms.dedup();
+    terms
 }
 
-const INVARIANT_PLURAL_WORDS: &[&str] = &["always", "canvas", "lens", "news", "series", "species"];
+const INVARIANT_PLURAL_WORDS: &[&str] = &[
+    "always", "canvas", "lens", "logistic", "logistics", "new", "news", "panda", "pandas", "rail",
+    "rails", "series", "species", "window", "windows",
+];
 
-fn takes_es(word: &str) -> bool {
-    word.ends_with(['s', 'x', 'z']) || word.ends_with("ch") || word.ends_with("sh")
-}
-
-fn singular_variant(word: &str) -> Option<Cow<'_, str>> {
-    if INVARIANT_PLURAL_WORDS.contains(&word) {
-        return None;
-    }
-    let singular = if let Some(base) = word
-        .strip_suffix("ies")
-        .filter(|base| !base.ends_with(['a', 'e']))
+fn keyword_match_group<'a>(term: &'a str) -> (&'a str, Vec<Cow<'a, str>>) {
+    // Change only the last word of a punctuated name.
+    let split = term.rfind(['-', '_']).map_or(0, |i| i + 1);
+    let (prefix, word) = term.split_at(split);
+    let mut forms = vec![Cow::Borrowed(word)];
+    if INVARIANT_PLURAL_WORDS.contains(&word)
+        || !term
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'))
     {
-        Cow::Owned(format!("{base}y"))
-    } else if let Some(base) = word.strip_suffix("es").filter(|base| takes_es(base)) {
-        Cow::Borrowed(base)
-    } else if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
-        return None;
-    } else {
-        Cow::Borrowed(word.strip_suffix('s')?)
+        return (prefix, forms);
+    }
+
+    let mut add = |form: Cow<'a, str>| {
+        if form.len() >= 2 && !INVARIANT_PLURAL_WORDS.contains(&form.as_ref()) {
+            forms.push(form);
+        }
     };
-    (singular.chars().take(3).count() == 3 && !INVARIANT_PLURAL_WORDS.contains(&singular.as_ref()))
-        .then_some(singular)
-}
-
-fn plural_variant(word: &str) -> Option<Cow<'_, str>> {
-    if !word.chars().all(char::is_alphabetic)
-        || word.chars().take(3).count() < 3
-        || INVARIANT_PLURAL_WORDS.contains(&word)
-    {
-        return None;
+    for suffix in ["s", "es"] {
+        if let Some(base) = word.strip_suffix(suffix) {
+            add(Cow::Borrowed(base));
+        }
+        add(Cow::Owned(format!("{word}{suffix}")));
     }
-    if singular_variant(word).is_some() {
-        return paired_singular(word);
+    if let Some(base) = word.strip_suffix("ies") {
+        add(Cow::Owned(format!("{base}y")));
+        add(Cow::Owned(format!("{base}ie")));
     }
-    let plural = if let Some(base) = word
+    if let Some(base) = word
         .strip_suffix('y')
-        .filter(|base| !base.ends_with(['a', 'e']))
+        .filter(|base| base.as_bytes().last().is_some_and(|b| !b"aeiou".contains(b)))
     {
-        format!("{base}ies")
-    } else if takes_es(word) {
-        format!("{word}es")
-    } else {
-        format!("{word}s")
-    };
-    // Accept a generated plural only if it maps back to this singular.
-    (singular_variant(&plural).as_deref() == Some(word)).then_some(Cow::Owned(plural))
-}
-
-fn paired_singular(word: &str) -> Option<Cow<'_, str>> {
-    // Do not create chains of inferred plurals, e.g. box → boxes → boxeses.
-    let singular = singular_variant(word)?;
-    singular_variant(&singular).is_none().then_some(singular)
-}
-
-fn keyword_match_group(word: &str) -> String {
-    // Change only the last word of a punctuated name; quote every alternative as a literal.
-    let split = word.rfind(['-', '_']).map_or(0, |i| i + 1);
-    let (prefix, last_word) = word.split_at(split);
-    match plural_variant(last_word) {
-        Some(variant) => format!("(\"{word}\" OR \"{prefix}{variant}\")"),
-        None => format!("\"{word}\""),
+        add(Cow::Owned(format!("{base}ies")));
     }
+    (prefix, forms)
+}
+
+fn quote_match_group(prefix: &str, forms: &[Cow<'_, str>]) -> String {
+    let mut query = String::new();
+    if forms.len() > 1 {
+        query.push('(');
+    }
+    for (i, form) in forms.iter().enumerate() {
+        if i != 0 {
+            query.push_str(" OR ");
+        }
+        query.push('"');
+        query.push_str(prefix);
+        query.push_str(form);
+        query.push('"');
+    }
+    if forms.len() > 1 {
+        query.push(')');
+    }
+    query
 }
 
 pub fn auto_categorize(name: &str, description: &str, tags: Option<&str>) -> Option<String> {
@@ -1763,6 +1772,24 @@ mod tests {
             ("creation", "generate"),
             ("bulletin", "news"),
             ("novelty", "new"),
+            ("movement", "animation"),
+            ("creature", "animal"),
+            ("messaging", "communication"),
+            ("neighborhood", "community"),
+            ("dataframes", "pandas"),
+            ("bamboo", "panda"),
+            ("planning", "logistics"),
+            ("regression", "logistic"),
+            ("desktop", "windows"),
+            ("opening", "window"),
+            ("framework", "rails"),
+            ("track", "rail"),
+            ("identifier", "api2"),
+            ("identifiers", "api2s"),
+            ("eatery", "café"),
+            ("eateries", "cafés"),
+            ("misspelling", "deploies"),
+            ("release", "deploys"),
         ] {
             db.add_skill(&test_skill(name, name, description, None))
                 .unwrap();
@@ -1772,6 +1799,25 @@ mod tests {
             ("generics", "types"),
             ("news", "bulletin"),
             ("new", "novelty"),
+            ("general", "overview"),
+            ("generate", "creation"),
+            ("animation", "movement"),
+            ("animal", "creature"),
+            ("communication", "messaging"),
+            ("community", "neighborhood"),
+            ("pandas", "dataframes"),
+            ("panda", "bamboo"),
+            ("logistics", "planning"),
+            ("logistic", "regression"),
+            ("windows", "desktop"),
+            ("window", "opening"),
+            ("rails", "framework"),
+            ("rail", "track"),
+            ("api2", "identifier"),
+            ("api2s", "identifiers"),
+            ("café", "eatery"),
+            ("cafés", "eateries"),
+            ("deploy", "release"),
         ] {
             let names = db.search(query, 5).unwrap();
             assert_eq!(
@@ -1788,9 +1834,21 @@ mod tests {
     #[test]
     fn test_search_matches_regular_plurals_in_both_directions() {
         for (singular, plural) in [
-            ("dependency", "dependencies"),
             ("skill", "skills"),
+            ("database", "databases"),
+            ("case", "cases"),
+            ("cache", "caches"),
             ("box", "boxes"),
+            ("class", "classes"),
+            ("patch", "patches"),
+            ("index", "indexes"),
+            ("query", "queries"),
+            ("dependency", "dependencies"),
+            ("cookie", "cookies"),
+            ("api", "apis"),
+            ("cli", "clis"),
+            ("deploy", "deploys"),
+            ("generic", "generics"),
         ] {
             for (indexed, query) in [(singular, plural), (plural, singular)] {
                 let db = Database::open_in_memory().unwrap();
@@ -1799,7 +1857,11 @@ mod tests {
                 db.add_skill(&test_skill("distractor", "distractor", "depend", None))
                     .unwrap();
 
-                for query in [query.to_owned(), format!("{query} {indexed}")] {
+                for query in [
+                    query.to_owned(),
+                    format!("{query} {indexed}"),
+                    format!("{indexed} {query}"),
+                ] {
                     let results = db.search(&query, 5).unwrap();
                     assert_eq!(
                         results
@@ -1810,6 +1872,62 @@ mod tests {
                         "indexed {indexed}, searched {query}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_search_matches_plural_variants_in_multiword_queries() {
+        let db = Database::open_in_memory().unwrap();
+        for (name, description) in [
+            ("tuning", "Postgres database tuning"),
+            ("design", "Design REST apis"),
+            ("storage", "Manage browser cookies"),
+        ] {
+            db.add_skill(&test_skill(name, name, description, None))
+                .unwrap();
+        }
+
+        for (query, expected) in [
+            ("postgres databases", &["tuning"][..]),
+            ("rest api", &["design"]),
+            ("browser cookie", &["storage"]),
+        ] {
+            let results = db.search(query, 5).unwrap();
+            assert_eq!(
+                results
+                    .iter()
+                    .map(|row| row.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_search_repeated_plural_forms_are_order_independent() {
+        let db = Database::open_in_memory().unwrap();
+        for (name, description) in [
+            ("release", "deploys app"),
+            ("purchase", "buys app"),
+            ("misspelling", "deploies app"),
+            ("alternative", "deployes app"),
+            ("ambiguous", "deployses app"),
+        ] {
+            db.add_skill(&test_skill(name, name, description, None))
+                .unwrap();
+        }
+
+        for (singular, plural, expected) in [
+            ("deploy", "deploys", &["alternative", "release"][..]),
+            ("buy", "buys", &["purchase"]),
+        ] {
+            for query in [format!("{singular} {plural}"), format!("{plural} {singular}")] {
+                let results = db.search(&query, 5).unwrap();
+                let mut names: Vec<_> = results.iter().map(|row| row.name.as_str()).collect();
+                names.sort_unstable();
+                assert_eq!(names, expected, "{query}");
             }
         }
     }
