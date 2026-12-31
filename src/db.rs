@@ -1,6 +1,8 @@
 use crate::diagnostics::{record, Event};
 use rusqlite::{params, Connection, Result as SqlResult, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -85,7 +87,7 @@ impl Database {
         // Keep transient query terms in memory and tokenize them exactly like the index.
         self.conn.execute_batch(
             "PRAGMA temp_store=MEMORY;
-             CREATE VIRTUAL TABLE IF NOT EXISTS temp.search_terms USING fts5(term, tokenize='porter unicode61');
+             CREATE VIRTUAL TABLE IF NOT EXISTS temp.search_terms USING fts5(term, tokenize='unicode61');
              CREATE VIRTUAL TABLE IF NOT EXISTS temp.search_tokens USING fts5vocab(search_terms, instance);",
         )?;
         Ok(())
@@ -95,7 +97,7 @@ impl Database {
         let current = || {
             self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM sqlite_schema
-                 WHERE type = 'table' AND name = 'skills_fts' AND instr(sql, 'porter unicode61') > 0)",
+                 WHERE type = 'table' AND name = 'skills_fts' AND instr(lower(sql), 'porter unicode61') = 0)",
                 [],
                 |row| row.get::<_, bool>(0),
             )
@@ -204,31 +206,31 @@ impl Database {
         if limit == 0 {
             return Ok(vec![]);
         }
-        let terms = keyword_terms(query);
-        let (terms, evidence) = if terms.len() > 1 {
-            self.distinct_search_terms(&terms)?
-        } else {
-            (terms, None)
+        let words = keyword_terms(query);
+        let (query, evidence) = match words.as_slice() {
+            [] => return Ok(vec![]),
+            [word] => (keyword_match_group(word), None),
+            _ => self.distinct_search_terms(&words)?,
         };
-        if terms.is_empty() {
+        if query.is_empty() {
             return Ok(vec![]);
         }
-        let query = terms.join(" OR ");
         let mut stmt = self.conn.prepare_cached(
-            "SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics
+            "WITH hit AS MATERIALIZED (
+                 SELECT term.value ->> 1 AS phrase, f.rowid AS rid
+                 FROM json_each(?5) AS term JOIN skills_fts(term.value ->> 0) AS f
+             )
+             SELECT s.full_name, s.name, s.source_id, s.description, s.tags, s.triggers, s.source_url, s.content, s.quality_score, s.component_type, s.category, s.topics
              FROM skills_fts
              JOIN skills s ON s.rowid = skills_fts.rowid
              WHERE skills_fts MATCH ?1
                AND (?3 IS NULL OR s.source_id = ?3)
                AND (?4 IS NULL OR s.source_id != ?4)
                AND (?5 IS NULL OR (SELECT count(*) FROM (
-                   SELECT 1 FROM json_each(?5) AS term
-                   JOIN skills_fts(term.value ->> 0) AS hit ON hit.rowid = s.rowid
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM json_each(?5) AS longer
-                       JOIN skills_fts(longer.value ->> 0) AS other ON other.rowid = s.rowid
-                       WHERE length(longer.value ->> 1) > length(term.value ->> 1)
-                       AND instr(longer.value ->> 1, term.value ->> 1) > 0
+                   SELECT 1 FROM hit h WHERE h.rid = s.rowid AND NOT EXISTS (
+                       SELECT 1 FROM hit o WHERE o.rid = s.rowid
+                       AND length(o.phrase) > length(h.phrase)
+                       AND instr(o.phrase, h.phrase) > 0
                    ) LIMIT 2
                )) = 2)
              ORDER BY bm25(skills_fts, 5.0, 3.0, 2.0, 10.0), s.full_name
@@ -245,10 +247,7 @@ impl Database {
         Ok(results)
     }
 
-    fn distinct_search_terms(
-        &self,
-        terms: &[String],
-    ) -> Result<(Vec<String>, Option<String>), DbError> {
+    fn distinct_search_terms(&self, terms: &[String]) -> Result<(String, Option<String>), DbError> {
         // Normalize by indexed token sequence, not spelling. Keep shorter phrases
         // eligible when a result does not match the longer phrase containing them.
         let encoded = encode_search_terms(terms)?;
@@ -270,22 +269,34 @@ impl Database {
             rows.collect::<SqlResult<Vec<_>>>()?
         };
         tx.rollback()?;
-        if let Some((literal, _)) = distinct
+        let mut seen = HashSet::new();
+        let groups: Vec<_> = distinct
             .iter()
-            .find(|(_, longest)| distinct.iter().all(|(_, phrase)| longest.contains(phrase)))
+            .filter(|(_, phrase)| {
+                let phrase = phrase.trim();
+                let (prefix, word) = phrase.rsplit_once(' ').unwrap_or(("", phrase));
+                seen.insert((prefix, paired_singular(word).unwrap_or(Cow::Borrowed(word))))
+            })
+            .collect();
+        if let Some((word, _)) = groups
+            .iter()
+            .find(|(_, longest)| groups.iter().all(|(_, phrase)| longest.contains(phrase)))
         {
-            return Ok((vec![(*literal).clone()], None));
+            return Ok((keyword_match_group(word), None));
         }
-        let evidence = (distinct.len() > 1)
-            .then(|| encode_search_terms(&distinct))
+        let groups: Vec<_> = groups
+            .into_iter()
+            .map(|(word, phrase)| (keyword_match_group(word), phrase))
+            .collect();
+        let evidence = (groups.len() > 1)
+            .then(|| encode_search_terms(&groups))
             .transpose()?;
-        Ok((
-            distinct
-                .into_iter()
-                .map(|(literal, _)| literal.clone())
-                .collect(),
-            evidence,
-        ))
+        let query = groups
+            .iter()
+            .map(|(group, _)| group.as_str())
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        Ok((query, evidence))
     }
 
     pub fn list_lightweight(&self) -> Result<Vec<SkillRow>, DbError> {
@@ -1174,7 +1185,7 @@ fn encode_search_terms(terms: &[impl Serialize]) -> Result<String, DbError> {
 
 fn keyword_terms(query: &str) -> Vec<String> {
     const STOP_WORDS: &str = "a an and are as at be but by can could do does for from had has have how i in is it me my near not of on or our should so that the their them then they this to was we were what when where which who will with would you your";
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     query
         .split_whitespace()
         .filter_map(|word| {
@@ -1187,10 +1198,75 @@ fn keyword_terms(query: &str) -> Vec<String> {
             if word.is_empty() || STOP_WORDS.split_whitespace().any(|stop| stop == word) {
                 return None;
             }
-            // Quote every literal; punctuation in skill names remains an FTS phrase.
-            seen.insert(word.to_owned()).then(|| format!("\"{word}\""))
+            seen.insert(word.to_owned()).then(|| word.to_owned())
         })
         .collect()
+}
+
+const INVARIANT_PLURAL_WORDS: &[&str] = &["always", "canvas", "lens", "news", "series", "species"];
+
+fn takes_es(word: &str) -> bool {
+    word.ends_with(['s', 'x', 'z']) || word.ends_with("ch") || word.ends_with("sh")
+}
+
+fn singular_variant(word: &str) -> Option<Cow<'_, str>> {
+    if INVARIANT_PLURAL_WORDS.contains(&word) {
+        return None;
+    }
+    let singular = if let Some(base) = word
+        .strip_suffix("ies")
+        .filter(|base| !base.ends_with(['a', 'e']))
+    {
+        Cow::Owned(format!("{base}y"))
+    } else if let Some(base) = word.strip_suffix("es").filter(|base| takes_es(base)) {
+        Cow::Borrowed(base)
+    } else if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
+        return None;
+    } else {
+        Cow::Borrowed(word.strip_suffix('s')?)
+    };
+    (singular.chars().take(3).count() == 3 && !INVARIANT_PLURAL_WORDS.contains(&singular.as_ref()))
+        .then_some(singular)
+}
+
+fn plural_variant(word: &str) -> Option<Cow<'_, str>> {
+    if !word.chars().all(char::is_alphabetic)
+        || word.chars().take(3).count() < 3
+        || INVARIANT_PLURAL_WORDS.contains(&word)
+    {
+        return None;
+    }
+    if singular_variant(word).is_some() {
+        return paired_singular(word);
+    }
+    let plural = if let Some(base) = word
+        .strip_suffix('y')
+        .filter(|base| !base.ends_with(['a', 'e']))
+    {
+        format!("{base}ies")
+    } else if takes_es(word) {
+        format!("{word}es")
+    } else {
+        format!("{word}s")
+    };
+    // Accept a generated plural only if it maps back to this singular.
+    (singular_variant(&plural).as_deref() == Some(word)).then_some(Cow::Owned(plural))
+}
+
+fn paired_singular(word: &str) -> Option<Cow<'_, str>> {
+    // Do not create chains of inferred plurals, e.g. box → boxes → boxeses.
+    let singular = singular_variant(word)?;
+    singular_variant(&singular).is_none().then_some(singular)
+}
+
+fn keyword_match_group(word: &str) -> String {
+    // Change only the last word of a punctuated name; quote every alternative as a literal.
+    let split = word.rfind(['-', '_']).map_or(0, |i| i + 1);
+    let (prefix, last_word) = word.split_at(split);
+    match plural_variant(last_word) {
+        Some(variant) => format!("(\"{word}\" OR \"{prefix}{variant}\")"),
+        None => format!("\"{word}\""),
+    }
 }
 
 pub fn auto_categorize(name: &str, description: &str, tags: Option<&str>) -> Option<String> {
@@ -1557,7 +1633,7 @@ CREATE VIRTUAL TABLE skills_fts USING fts5(
     name, description, tags, triggers,
     content='skills',
     content_rowid='rowid',
-    tokenize='porter unicode61'
+    tokenize='unicode61'
 );
 ";
 
@@ -1667,7 +1743,6 @@ mod tests {
                 .map(|row| row.full_name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids("rust rusting"), ids("rust"));
         assert_eq!(ids("rust-cli rust"), ["rust-cli@local"]);
         db.add_skill(&test_skill(
             "rust-style@local",
@@ -1677,6 +1752,109 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(ids("rust formatting rust-cli"), ["rust-style@local"]);
+    }
+
+    #[test]
+    fn test_search_keeps_unrelated_words_distinct() {
+        let db = Database::open_in_memory().unwrap();
+        for (name, description) in [
+            ("types", "generics"),
+            ("overview", "general"),
+            ("creation", "generate"),
+            ("bulletin", "news"),
+            ("novelty", "new"),
+        ] {
+            db.add_skill(&test_skill(name, name, description, None))
+                .unwrap();
+        }
+
+        for (query, expected) in [
+            ("generics", "types"),
+            ("news", "bulletin"),
+            ("new", "novelty"),
+        ] {
+            let names = db.search(query, 5).unwrap();
+            assert_eq!(
+                names
+                    .iter()
+                    .map(|row| row.name.as_str())
+                    .collect::<Vec<_>>(),
+                [expected],
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_search_matches_regular_plurals_in_both_directions() {
+        for (singular, plural) in [
+            ("dependency", "dependencies"),
+            ("skill", "skills"),
+            ("box", "boxes"),
+        ] {
+            for (indexed, query) in [(singular, plural), (plural, singular)] {
+                let db = Database::open_in_memory().unwrap();
+                db.add_skill(&test_skill("target", "target", indexed, None))
+                    .unwrap();
+                db.add_skill(&test_skill("distractor", "distractor", "depend", None))
+                    .unwrap();
+
+                for query in [query.to_owned(), format!("{query} {indexed}")] {
+                    let results = db.search(&query, 5).unwrap();
+                    assert_eq!(
+                        results
+                            .iter()
+                            .map(|row| row.name.as_str())
+                            .collect::<Vec<_>>(),
+                        ["target"],
+                        "indexed {indexed}, searched {query}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_search_at_query_limit_avoids_repeated_evidence_lookups() {
+        use std::time::{Duration, Instant};
+
+        let db = Database::open_in_memory().unwrap();
+        let words: Vec<_> = (0..20).map(|n| format!("w{n}")).collect();
+        let compound = words.join("-");
+        let mut query = format!("{} {compound}", words.join(" "));
+        for n in 0..95 {
+            query.push_str(&format!(" topic{n:03}"));
+        }
+        query.push_str(&"x".repeat(MAX_SEARCH_QUERY_BYTES - query.len()));
+        assert_eq!(query.len(), MAX_SEARCH_QUERY_BYTES);
+
+        // The individual words also match, but are not independent evidence
+        // when the compound matches. Only the target has another group hit.
+        for n in 0..500 {
+            let name = format!("fixture{n}");
+            db.add_skill_no_rebuild(&test_skill(&name, &name, &compound, None))
+                .unwrap();
+        }
+        db.add_skill_no_rebuild(&test_skill(
+            "target",
+            "target",
+            &format!("{compound} topic000"),
+            None,
+        ))
+        .unwrap();
+        db.rebuild_fts().unwrap();
+
+        let start = Instant::now();
+        let results = db.search(&query, 5).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(
+            results
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["target"]
+        );
+        assert!(elapsed < Duration::from_secs(2), "search took {elapsed:?}");
     }
 
     #[test]
@@ -1741,44 +1919,41 @@ mod tests {
     }
 
     #[test]
-    fn test_search_rebuilds_legacy_index_with_existing_skills() {
-        let db = Database::open_in_memory().unwrap();
-        db.add_skill(&test_skill(
-            "cache@local",
-            "cache",
-            "Cache dependencies for CI jobs",
-            None,
-        ))
-        .unwrap();
+    fn test_search_migrates_porter_index_once_and_preserves_results() {
+        let db = Database {
+            conn: Connection::open_in_memory().unwrap(),
+        };
+        db.conn.execute_batch(SCHEMA).unwrap();
         db.conn
             .execute_batch(
-                "DROP TABLE skills_fts;
-             CREATE VIRTUAL TABLE skills_fts USING fts5(
-                 name, description, tags, triggers, content='skills', content_rowid='rowid'
+                "CREATE VIRTUAL TABLE skills_fts USING fts5(
+                 name, description, tags, triggers, content='skills', content_rowid='rowid',
+                 tokenize='porter unicode61'
              );
+             INSERT INTO skills (full_name, name, source_id, description)
+             VALUES ('cache@local', 'cache', 'local', 'Cache dependencies and generate outputs');
              INSERT INTO skills_fts(skills_fts) VALUES('rebuild');",
             )
             .unwrap();
 
         db.migrate().unwrap();
+        assert!(db.search("generics", 5).unwrap().is_empty());
         assert_eq!(
-            db.search("dependency CI", 5).unwrap()[0].full_name,
+            db.search("cache dependency", 5).unwrap()[0].full_name,
             "cache@local"
         );
-        db.add_skill(&test_skill(
-            "review@local",
-            "review",
-            "Review dependency risks",
-            None,
-        ))
-        .unwrap();
-        assert_eq!(
-            db.search("review dependencies", 5).unwrap()[0].full_name,
-            "review@local"
-        );
+
+        // A second migration must not make any schema changes to the plain index.
+        let schema_version = || {
+            db.conn
+                .query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let version = schema_version();
         db.migrate().unwrap();
+        assert_eq!(schema_version(), version);
         assert_eq!(
-            db.search("dependency CI", 5).unwrap()[0].full_name,
+            db.search("cache dependency", 5).unwrap()[0].full_name,
             "cache@local"
         );
     }

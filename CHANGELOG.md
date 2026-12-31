@@ -6,7 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Fixed
-- Multiword keyword searches no longer return skills based on a single shared term. Common filler words don't count, and word forms such as “dependency” and “dependencies” still match.
+- Multiword keyword searches no longer return skills based on a single shared term. Common filler words don't count. Common singular and plural forms such as “dependency” and “dependencies” still match, without conflating unrelated words such as “generics” and “general”.
 - Hybrid searches no longer return semantic-only results with zero or negative similarity.
 
 ## [1.0.1] - 2026-12-30
