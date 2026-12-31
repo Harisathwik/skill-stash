@@ -1217,33 +1217,42 @@ fn keyword_terms(query: &str) -> Vec<String> {
 }
 
 const INVARIANT_PLURAL_WORDS: &[&str] = &[
-    "always", "canvas", "lens", "logistic", "logistics", "new", "news", "panda", "pandas", "rail",
-    "rails", "series", "species", "window", "windows",
+    "always", "canvas", "cas", "lens", "logistic", "logistics", "new", "news", "panda", "pandas",
+    "rail", "rails", "series", "species", "window", "windows",
 ];
+
+const MIN_PLURAL_WORD_LEN: usize = 3;
+
+fn takes_es(word: &str) -> bool {
+    word.ends_with(['s', 'x', 'z']) || word.ends_with("ch") || word.ends_with("sh")
+}
 
 fn keyword_match_group<'a>(term: &'a str) -> (&'a str, Vec<Cow<'a, str>>) {
     // Change only the last word of a punctuated name.
     let split = term.rfind(['-', '_']).map_or(0, |i| i + 1);
     let (prefix, word) = term.split_at(split);
     let mut forms = vec![Cow::Borrowed(word)];
-    if INVARIANT_PLURAL_WORDS.contains(&word)
-        || !term
-            .bytes()
-            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'))
+    if word.len() < MIN_PLURAL_WORD_LEN
+        || INVARIANT_PLURAL_WORDS.contains(&word)
+        || !word.bytes().all(|b| b.is_ascii_alphabetic())
     {
         return (prefix, forms);
     }
 
     let mut add = |form: Cow<'a, str>| {
-        if form.len() >= 2 && !INVARIANT_PLURAL_WORDS.contains(&form.as_ref()) {
+        if form.len() >= MIN_PLURAL_WORD_LEN && !INVARIANT_PLURAL_WORDS.contains(&form.as_ref()) {
             forms.push(form);
         }
     };
-    for suffix in ["s", "es"] {
-        if let Some(base) = word.strip_suffix(suffix) {
-            add(Cow::Borrowed(base));
-        }
-        add(Cow::Owned(format!("{word}{suffix}")));
+    if let Some(base) = word.strip_suffix('s') {
+        add(Cow::Borrowed(base));
+    }
+    add(Cow::Owned(format!("{word}s")));
+    if let Some(base) = word.strip_suffix("es").filter(|base| takes_es(base)) {
+        add(Cow::Borrowed(base));
+    }
+    if takes_es(word) {
+        add(Cow::Owned(format!("{word}es")));
     }
     if let Some(base) = word.strip_suffix("ies") {
         add(Cow::Owned(format!("{base}y")));
@@ -1832,6 +1841,33 @@ mod tests {
     }
 
     #[test]
+    fn test_search_does_not_expand_unrelated_plural_spellings() {
+        for (query, description) in [
+            ("release notes", "Do not use for release automation"),
+            ("dark themes", "apply them to dark mode components"),
+            ("plan control", "Kubernetes control planes"),
+            ("modes", "Install a game mod"),
+            ("hooks uses", "Contact us hooks"),
+            ("ios app", "Socket.io realtime server"),
+            ("ios", "Socket.io realtime server"),
+            ("io server", "iOS app builds"),
+            ("io", "iOS app builds"),
+            ("go", "when a build goes wrong"),
+            ("go", "Interactive gos archive"),
+            ("cases", "CAS single sign-on"),
+            ("cas", "Ticket cases"),
+        ] {
+            let db = Database::open_in_memory().unwrap();
+            db.add_skill(&test_skill("target", "target", description, None))
+                .unwrap();
+
+            let results = db.search(query, 5).unwrap();
+
+            assert!(results.is_empty(), "{query:?} matched {description:?}");
+        }
+    }
+
+    #[test]
     fn test_search_matches_regular_plurals_in_both_directions() {
         for (singular, plural) in [
             ("skill", "skills"),
@@ -1849,6 +1885,8 @@ mod tests {
             ("cli", "clis"),
             ("deploy", "deploys"),
             ("generic", "generics"),
+            ("bus", "buses"),
+            ("s3-bucket", "s3-buckets"),
         ] {
             for (indexed, query) in [(singular, plural), (plural, singular)] {
                 let db = Database::open_in_memory().unwrap();
@@ -1883,6 +1921,7 @@ mod tests {
             ("tuning", "Postgres database tuning"),
             ("design", "Design REST apis"),
             ("storage", "Manage browser cookies"),
+            ("objects", "List s3-buckets and objects"),
         ] {
             db.add_skill(&test_skill(name, name, description, None))
                 .unwrap();
@@ -1892,6 +1931,7 @@ mod tests {
             ("postgres databases", &["tuning"][..]),
             ("rest api", &["design"]),
             ("browser cookie", &["storage"]),
+            ("s3-bucket", &["objects"]),
         ] {
             let results = db.search(query, 5).unwrap();
             assert_eq!(
@@ -1920,7 +1960,7 @@ mod tests {
         }
 
         for (singular, plural, expected) in [
-            ("deploy", "deploys", &["alternative", "release"][..]),
+            ("deploy", "deploys", &["release"][..]),
             ("buy", "buys", &["purchase"]),
         ] {
             for query in [format!("{singular} {plural}"), format!("{plural} {singular}")] {
