@@ -1217,8 +1217,22 @@ fn keyword_terms(query: &str) -> Vec<String> {
 }
 
 const INVARIANT_PLURAL_WORDS: &[&str] = &[
-    "always", "canvas", "cas", "lens", "logistic", "logistics", "new", "news", "panda", "pandas",
-    "rail", "rails", "series", "species", "window", "windows",
+    "always",
+    "canvas",
+    "cas",
+    "lens",
+    "logistic",
+    "logistics",
+    "new",
+    "news",
+    "panda",
+    "pandas",
+    "rail",
+    "rails",
+    "series",
+    "species",
+    "window",
+    "windows",
 ];
 
 const MIN_PLURAL_WORD_LEN: usize = 3;
@@ -1258,10 +1272,11 @@ fn keyword_match_group<'a>(term: &'a str) -> (&'a str, Vec<Cow<'a, str>>) {
         add(Cow::Owned(format!("{base}y")));
         add(Cow::Owned(format!("{base}ie")));
     }
-    if let Some(base) = word
-        .strip_suffix('y')
-        .filter(|base| base.as_bytes().last().is_some_and(|b| !b"aeiou".contains(b)))
-    {
+    if let Some(base) = word.strip_suffix('y').filter(|base| {
+        base.as_bytes()
+            .last()
+            .is_some_and(|b| !b"aeiou".contains(b))
+    }) {
         add(Cow::Owned(format!("{base}ies")));
     }
     (prefix, forms)
@@ -1963,7 +1978,10 @@ mod tests {
             ("deploy", "deploys", &["release"][..]),
             ("buy", "buys", &["purchase"]),
         ] {
-            for query in [format!("{singular} {plural}"), format!("{plural} {singular}")] {
+            for query in [
+                format!("{singular} {plural}"),
+                format!("{plural} {singular}"),
+            ] {
                 let results = db.search(&query, 5).unwrap();
                 let mut names: Vec<_> = results.iter().map(|row| row.name.as_str()).collect();
                 names.sort_unstable();
