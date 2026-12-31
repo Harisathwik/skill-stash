@@ -26,9 +26,10 @@ versions, session, activated, bug-report, plus help for each.
 
 ## Gate 4: Search quality
 ```bash
-# Multi-word OR matching (was broken: returned 0 with AND)
-cargo run -- search "kotlin flutter android" -n 3
-# Must return results (any term matches)
+# Partial keyword coverage: two meaningful terms are enough
+cargo run -- search "kotlin flutter android" --source ecc -n 3
+# A skill about Android and Kotlin can match without mentioning Flutter.
+# A skill that only mentions Android should not match.
 
 # Single-word precision
 cargo run -- search "security" -n 3

@@ -78,20 +78,40 @@ fn test_search_single_word() {
 }
 
 #[test]
-fn test_search_multi_word_or_matching() {
-    let dir = tempfile::tempdir().unwrap();
-    add_local_skill(dir.path(), "kotlin-example", "Kotlin build conventions");
-    add_local_skill(dir.path(), "flutter-example", "Flutter widget layout");
-    add_local_skill(dir.path(), "unrelated-example", "Database backups");
-    let out = skill_stash_in(dir.path())
-        .args(["search", "kotlin flutter android", "--source", "local"])
+fn test_search_accepts_partial_coverage_but_not_incidental_matches() {
+    let temp = tempfile::tempdir().unwrap();
+    let skill = temp.path().join("SKILL.md");
+    std::fs::write(
+        &skill,
+        "---\nname: kotlin-coroutines\ndescription: Use Android Kotlin coroutines to handle lifecycle and cancellation.\n---\n# Coroutines\nUse structured concurrency.\n",
+    )
+    .unwrap();
+    let add = skill_stash_in(temp.path())
+        .arg("add")
+        .arg(&skill)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let s = String::from_utf8_lossy(&out.stdout);
-    assert!(s.contains("kotlin-example@local"), "{s}");
-    assert!(s.contains("flutter-example@local"), "{s}");
-    assert!(!s.contains("unrelated-example@local"), "{s}");
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    // --source uses the local keyword path without needing an embedding service.
+    let search = |query| {
+        skill_stash_in(temp.path())
+            .args(["search", query, "--source", "local"])
+            .output()
+            .unwrap()
+    };
+    let matched = search("kotlin flutter android");
+    assert!(matched.status.success());
+    assert!(String::from_utf8_lossy(&matched.stdout).contains("kotlin-coroutines@local"));
+
+    let unmatched = search("android phone screen replacement");
+    assert!(unmatched.status.success());
+    assert!(String::from_utf8_lossy(&unmatched.stderr).contains("No skills match"));
+    assert!(unmatched.stdout.is_empty());
 }
 
 #[test]

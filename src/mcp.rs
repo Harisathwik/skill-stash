@@ -6,7 +6,7 @@ use rmcp::{tool, tool_handler, tool_router, ServerHandler, ServiceExt};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::db::Database;
+use crate::db::{Database, MAX_SEARCH_QUERY_BYTES};
 use crate::diagnostics::{record, Event};
 use crate::sanitize::sanitize_skill_content;
 
@@ -118,8 +118,8 @@ impl SkillStashServer {
         description = "Search your skill collection by keyword. Before starting any unfamiliar task, search for a matching skill."
     )]
     fn search_skills(&self, Parameters(p): Parameters<SearchParams>) -> String {
-        if p.query.len() > 1000 {
-            return "Query too long (max 1000 chars)".into();
+        if p.query.len() > MAX_SEARCH_QUERY_BYTES {
+            return format!("Query too long (max {MAX_SEARCH_QUERY_BYTES} bytes)");
         }
         let db = self.db();
         let _ = db.log_operation("search", &p.query);

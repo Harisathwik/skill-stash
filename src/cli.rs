@@ -217,6 +217,8 @@ pub async fn search(
     exclude: Option<&str>,
     interactive: bool,
 ) -> anyhow::Result<()> {
+    let max = crate::db::MAX_SEARCH_QUERY_BYTES;
+    anyhow::ensure!(query.len() <= max, "Search query exceeds {max} bytes");
     let db = Database::open().map_err(|e| anyhow::anyhow!(e))?;
 
     let results = if source.is_some() || exclude.is_some() {
