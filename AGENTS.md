@@ -36,6 +36,14 @@ Personal skill library for AI agents — collect, discover, and load skills on d
 - Commit format: `<type>: <description>` — Types: feat, fix, refactor, docs, test, chore, perf, ci
 - Tests: unit tests in-module (`#[cfg(test)]`), integration tests in `tests/`.
 
+## Pre-approved actions
+Confirmed by the owner on: 2026-12-31. These need no "Go". Anything not listed needs a "Go".
+- Commit and push to feature branches; open draft PRs
+- Merge a PR to `master` after a clean review and green CI
+- Update `CHANGELOG.md` and `TASKS.md`
+
+Never pre-approved: tags and GitHub Releases, `cargo publish`, install-script changes, secrets, destructive commands.
+
 ## Subagents
 | Phase | Agent | Notes |
 |---|---|---|
