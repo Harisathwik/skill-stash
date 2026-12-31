@@ -1,0 +1,272 @@
+[
+  {
+    "id": "q01",
+    "category": "exact",
+    "query": "rust-error-handling",
+    "acceptable": [
+      "rust-error-handling@northwind"
+    ],
+    "reason": "Exact skill name; python and typescript error-handling siblings share two words but are different languages."
+  },
+  {
+    "id": "q02",
+    "category": "exact",
+    "query": "kubernetes-pod-debugging",
+    "acceptable": [
+      "kubernetes-pod-debugging@harborline"
+    ],
+    "reason": "Exact skill name; kubernetes-resource-limits shares only the kubernetes prefix."
+  },
+  {
+    "id": "q03",
+    "category": "exact",
+    "query": "terraform-state-recovery",
+    "acceptable": [
+      "terraform-state-recovery@forge"
+    ],
+    "reason": "Exact skill name; terraform-module-design shares the prefix but is about module authoring."
+  },
+  {
+    "id": "q04",
+    "category": "exact",
+    "query": "color-contrast-checker",
+    "acceptable": [
+      "color-contrast-checker@commons"
+    ],
+    "reason": "Exact skill name; the only skill about contrast ratios."
+  },
+  {
+    "id": "q05",
+    "category": "exact",
+    "query": "postgres-index-tuning",
+    "acceptable": [
+      "postgres-index-tuning@northwind",
+      "postgres-index-tuning@commons"
+    ],
+    "reason": "Exact name shared by two sources with different depth; both are independently correct answers."
+  },
+  {
+    "id": "q06",
+    "category": "exact",
+    "query": "dockerfile-hardening@forge",
+    "acceptable": [
+      "dockerfile-hardening@forge"
+    ],
+    "reason": "Full name including source suffix as printed by search results; the skill itself is the only correct answer."
+  },
+  {
+    "id": "q07",
+    "category": "paraphrase",
+    "query": "my pod keeps restarting and shows CrashLoopBackOff",
+    "acceptable": [
+      "kubernetes-pod-debugging@harborline"
+    ],
+    "reason": "CrashLoopBackOff diagnosis is the pod debugging skill; resource limits only covers OOM tuning, not diagnosis."
+  },
+  {
+    "id": "q08",
+    "category": "paraphrase",
+    "query": "make screen readers speak when a toast message appears",
+    "acceptable": [
+      "aria-live-announcements@harborline"
+    ],
+    "reason": "Announcing transient UI updates to assistive tech is aria-live; the general audit does not teach live regions."
+  },
+  {
+    "id": "q09",
+    "category": "paraphrase",
+    "query": "stop my CI pipeline from reinstalling dependencies on every run",
+    "acceptable": [
+      "github-actions-caching@commons"
+    ],
+    "reason": "Dependency caching in CI workflows; no other skill targets CI speed."
+  },
+  {
+    "id": "q10",
+    "category": "paraphrase",
+    "query": "infrastructure as code state file is locked after a crashed run and resources went missing",
+    "acceptable": [
+      "terraform-state-recovery@forge"
+    ],
+    "reason": "Locked backend and missing resources in IaC state map to state recovery; module design is not relevant."
+  },
+  {
+    "id": "q11",
+    "category": "paraphrase",
+    "query": "avoid leaking API keys into git history",
+    "acceptable": [
+      "secrets-scanning-precommit@forge"
+    ],
+    "reason": "Credential leak prevention; git-rebase-recovery concerns lost commits, not secrets."
+  },
+  {
+    "id": "q12",
+    "category": "paraphrase",
+    "query": "make user logins expire quickly but keep people signed in",
+    "acceptable": [
+      "jwt-session-hardening@harborline"
+    ],
+    "reason": "Short-lived access tokens with refresh rotation; the only authentication skill."
+  },
+  {
+    "id": "q13",
+    "category": "paraphrase",
+    "query": "build a leaner container image that does not run as root",
+    "acceptable": [
+      "dockerfile-hardening@forge"
+    ],
+    "reason": "Minimal base image and non-root user are core hardening topics."
+  },
+  {
+    "id": "q14",
+    "category": "confusable",
+    "query": "error handling in Rust libraries with thiserror",
+    "acceptable": [
+      "rust-error-handling@northwind"
+    ],
+    "reason": "Rust is named explicitly; python and typescript error-handling skills share the topic but not the language."
+  },
+  {
+    "id": "q15",
+    "category": "confusable",
+    "query": "python exception handling with custom exception classes",
+    "acceptable": [
+      "python-error-handling@commons"
+    ],
+    "reason": "Python exceptions; rust and typescript error skills are the wrong language."
+  },
+  {
+    "id": "q16",
+    "category": "confusable",
+    "query": "typescript result type for failures instead of throwing",
+    "acceptable": [
+      "typescript-error-handling@forge"
+    ],
+    "reason": "Discriminated result types in TypeScript; python and rust error skills are the wrong language."
+  },
+  {
+    "id": "q17",
+    "category": "confusable",
+    "query": "async timeouts and cancellation in Python",
+    "acceptable": [
+      "python-asyncio-patterns@forge"
+    ],
+    "reason": "Python is named; tokio and promise skills also cover timeouts and cancellation but for other languages."
+  },
+  {
+    "id": "q18",
+    "category": "confusable",
+    "query": "mock timers and modules in unit tests for TypeScript",
+    "acceptable": [
+      "typescript-vitest-mocking@commons"
+    ],
+    "reason": "Fake timers and module mocking in TypeScript tests; pytest fixtures and rust testing are other languages."
+  },
+  {
+    "id": "q19",
+    "category": "confusable",
+    "query": "cap CPU and memory per pod and tune autoscaling thresholds",
+    "acceptable": [
+      "kubernetes-resource-limits@northwind"
+    ],
+    "reason": "Requests, limits and HPA tuning; pod debugging is about diagnosing failures, not sizing."
+  },
+  {
+    "id": "q20",
+    "category": "source_filter",
+    "query": "postgresql indexing advice",
+    "acceptable": [
+      "postgres-index-tuning@northwind"
+    ],
+    "reason": "Restricted to northwind: of the two near-duplicate index skills only the northwind one qualifies.",
+    "source": "northwind"
+  },
+  {
+    "id": "q21",
+    "category": "source_filter",
+    "query": "postgresql indexing advice",
+    "acceptable": [
+      "postgres-index-tuning@commons"
+    ],
+    "reason": "Excluding northwind leaves the commons beginner index skill as the relevant result.",
+    "exclude": "northwind"
+  },
+  {
+    "id": "q22",
+    "category": "source_filter",
+    "query": "zero-downtime schema migration",
+    "acceptable": [
+      "sql-migration-safety@harborline"
+    ],
+    "reason": "Restricted to harborline: the harborline migration skill must be returned even though the forge sibling shares its opening description text.",
+    "source": "harborline"
+  },
+  {
+    "id": "q23",
+    "category": "source_filter",
+    "query": "unit testing",
+    "acceptable": [
+      "rust-unit-testing@commons",
+      "typescript-vitest-mocking@commons"
+    ],
+    "reason": "Within commons, both the Rust and the Vitest testing skills are relevant; pytest fixtures live in forge and must not appear.",
+    "source": "commons"
+  },
+  {
+    "id": "q24",
+    "category": "source_filter",
+    "query": "error handling",
+    "acceptable": [
+      "typescript-error-handling@forge"
+    ],
+    "reason": "Restricted to forge: only the TypeScript error skill is in that source.",
+    "source": "forge"
+  },
+  {
+    "id": "q25",
+    "category": "source_filter",
+    "query": "error handling",
+    "acceptable": [
+      "rust-error-handling@northwind",
+      "python-error-handling@commons"
+    ],
+    "reason": "Excluding forge leaves the rust and python error skills as independently acceptable answers.",
+    "exclude": "forge"
+  },
+  {
+    "id": "q26",
+    "category": "no_match",
+    "query": "dockerfile-hardening",
+    "acceptable": [],
+    "reason": "The only Dockerfile hardening entry belongs to forge, which this query excludes.",
+    "exclude": "forge"
+  },
+  {
+    "id": "q27",
+    "category": "no_match",
+    "query": "tomato garden soil rust fungus treatment",
+    "acceptable": [],
+    "reason": "Plant disease query overlapping only the word rust; rust-language skills are irrelevant."
+  },
+  {
+    "id": "q28",
+    "category": "no_match",
+    "query": "GraphQL federation subgraph schema composition",
+    "acceptable": [],
+    "reason": "Adjacent API topic with no GraphQL skill in the catalog; schema-migration skills are about database DDL."
+  },
+  {
+    "id": "q29",
+    "category": "no_match",
+    "query": "Swift concurrency actors for iOS apps",
+    "acceptable": [],
+    "reason": "Swift is not covered; rust async, python asyncio and typescript promise skills are for other languages."
+  },
+  {
+    "id": "q30",
+    "category": "no_match",
+    "query": "python snake habitat and diet",
+    "acceptable": [],
+    "reason": "Zoology query overlapping only the word python; python programming skills are irrelevant."
+  }
+]

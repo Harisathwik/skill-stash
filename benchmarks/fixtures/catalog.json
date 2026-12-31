@@ -1,0 +1,322 @@
+[
+  {
+    "full_name": "rust-error-handling@northwind",
+    "name": "rust-error-handling",
+    "source_id": "northwind",
+    "description": "Design Rust error types with thiserror for libraries and anyhow for binaries, propagate failures with the question mark operator, and attach context.",
+    "tags": "rust,errors,thiserror,anyhow,result",
+    "triggers": "custom error enum; map_err and context; library versus binary errors; panic avoidance",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "rust-async-tokio@northwind",
+    "name": "rust-async-tokio",
+    "source_id": "northwind",
+    "description": "Structure asynchronous Rust services on the Tokio runtime: spawn tasks, select over channels, apply timeouts and cancel work safely.",
+    "tags": "rust,async,tokio,concurrency",
+    "triggers": "tokio spawn; select macro; task cancellation; mpsc channels",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "rust-unit-testing@commons",
+    "name": "rust-unit-testing",
+    "source_id": "commons",
+    "description": "Write Rust unit and integration tests with cargo test, table-driven cases, property tests and temporary directory fixtures.",
+    "tags": "rust,testing,cargo,proptest",
+    "triggers": "cargo test; integration tests directory; property testing; test fixtures",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "rust-cli-clap@commons",
+    "name": "rust-cli-clap",
+    "source_id": "commons",
+    "description": "Build Rust command-line tools with clap derive macros: subcommands, argument validation, shell completions and meaningful exit codes.",
+    "tags": "rust,cli,clap",
+    "triggers": "clap derive; subcommands; shell completions; exit codes",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "python-error-handling@commons",
+    "name": "python-error-handling",
+    "source_id": "commons",
+    "description": "Handle Python exceptions with custom exception hierarchies, context managers and explicit raise-from chaining instead of bare except clauses.",
+    "tags": "python,exceptions,errors",
+    "triggers": "custom exception classes; try except finally; raise from; context manager cleanup",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "python-asyncio-patterns@forge",
+    "name": "python-asyncio-patterns",
+    "source_id": "forge",
+    "description": "Coordinate Python asyncio tasks with TaskGroup, semaphores, queues and timeouts while keeping blocking calls off the event loop.",
+    "tags": "python,asyncio,concurrency",
+    "triggers": "asyncio gather; task group; event loop blocking; async timeout",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "python-pytest-fixtures@forge",
+    "name": "python-pytest-fixtures",
+    "source_id": "forge",
+    "description": "Organize pytest fixtures, parametrization and monkeypatching so Python test suites stay fast, isolated and readable.",
+    "tags": "python,pytest,testing,fixtures",
+    "triggers": "conftest fixtures; parametrize; monkeypatch; test isolation",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "python-packaging-pyproject@commons",
+    "name": "python-packaging-pyproject",
+    "source_id": "commons",
+    "description": "Package Python libraries with pyproject.toml, build backends, version pinning and wheel publishing to an index.",
+    "tags": "python,packaging,pyproject",
+    "triggers": null,
+    "source_url": null,
+    "quality_score": 45
+  },
+  {
+    "full_name": "typescript-error-handling@forge",
+    "name": "typescript-error-handling",
+    "source_id": "forge",
+    "description": "Model failures in TypeScript with discriminated union result types, typed error classes and exhaustive narrowing rather than thrown strings.",
+    "tags": "typescript,errors,result-types",
+    "triggers": "result type; discriminated union; typed errors; exhaustive switch",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "typescript-async-promises@northwind",
+    "name": "typescript-async-promises",
+    "source_id": "northwind",
+    "description": "Compose TypeScript promises safely: all versus allSettled, AbortController cancellation, retry with backoff and no unhandled rejections.",
+    "tags": "typescript,async,promises",
+    "triggers": "promise all; allsettled; abort signal; retry backoff",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "typescript-vitest-mocking@commons",
+    "name": "typescript-vitest-mocking",
+    "source_id": "commons",
+    "description": "Mock modules and fake timers in Vitest, spy on functions and assert call order in TypeScript unit tests.",
+    "tags": "typescript,vitest,testing,mocking",
+    "triggers": "vi mock; fake timers; spy assertions; module mocking",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "typescript-strict-config@forge",
+    "name": "typescript-strict-config",
+    "source_id": "forge",
+    "description": "Tighten tsconfig strictness with noUncheckedIndexedAccess and exact optional properties, then migrate a JavaScript codebase incrementally.",
+    "tags": "typescript,tsconfig,migration",
+    "triggers": "strict mode; tsconfig flags; migrate from javascript; implicit any errors",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "web-accessibility-audit@harborline",
+    "name": "web-accessibility-audit",
+    "source_id": "harborline",
+    "description": "Audit pages against WCAG 2.2 AA: semantic landmarks, alternative text, form labels and a structured screen reader walkthrough.",
+    "tags": "accessibility,wcag,a11y,audit",
+    "triggers": "wcag audit; missing alt text; unlabeled form fields; landmark regions",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "keyboard-focus-management@harborline",
+    "name": "keyboard-focus-management",
+    "source_id": "harborline",
+    "description": "Manage keyboard focus in dialogs, menus and client-side navigation with focus trapping, roving tabindex, visible focus rings and focus restoration on close.",
+    "tags": "accessibility,keyboard,focus,a11y",
+    "triggers": "tab order problems; dialog focus; menu arrow keys; skip links",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "color-contrast-checker@commons",
+    "name": "color-contrast-checker",
+    "source_id": "commons",
+    "description": "Check text and interface component color contrast ratios against WCAG thresholds and suggest accessible palette alternatives.",
+    "tags": "accessibility,color,contrast,design",
+    "triggers": "contrast ratio; low contrast text; palette adjustment; dark mode colors",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "aria-live-announcements@harborline",
+    "name": "aria-live-announcements",
+    "source_id": "harborline",
+    "description": "Announce dynamic page updates to assistive technology with aria-live regions, status roles and the right politeness level.",
+    "tags": "accessibility,aria,screen-reader,a11y",
+    "triggers": "aria-live; toast notifications; status messages; form error announcements",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "terraform-module-design@northwind",
+    "name": "terraform-module-design",
+    "source_id": "northwind",
+    "description": "Design reusable Terraform modules with clear input variables, outputs, versioned registry sources and composition patterns.",
+    "tags": "terraform,infrastructure,modules,iac",
+    "triggers": "module inputs and outputs; versioned modules; root module composition",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "terraform-state-recovery@forge",
+    "name": "terraform-state-recovery",
+    "source_id": "forge",
+    "description": "Recover Terraform state by importing orphaned resources, using moved blocks, releasing remote backend locks and reconciling drift.",
+    "tags": "terraform,infrastructure,state,iac",
+    "triggers": "state lock stuck; terraform import; moved block; drift detection",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "kubernetes-pod-debugging@harborline",
+    "name": "kubernetes-pod-debugging",
+    "source_id": "harborline",
+    "description": "Debug failing Kubernetes pods: CrashLoopBackOff, ImagePullBackOff, failing readiness probes, events and kubectl describe and logs output.",
+    "tags": "kubernetes,debugging,kubectl,pods",
+    "triggers": "crashloopbackoff; imagepullbackoff; readiness probe failing; pod events",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "kubernetes-resource-limits@northwind",
+    "name": "kubernetes-resource-limits",
+    "source_id": "northwind",
+    "description": "Set Kubernetes CPU and memory requests and limits, tune horizontal pod autoscaling and avoid OOMKilled containers and CPU throttling.",
+    "tags": "kubernetes,resources,autoscaling,capacity",
+    "triggers": "requests and limits; hpa tuning; oomkilled; cpu throttling",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "dockerfile-hardening@forge",
+    "name": "dockerfile-hardening",
+    "source_id": "forge",
+    "description": "Harden Dockerfiles with multi-stage builds, a non-root user, minimal base images, pinned digests and cache-friendly layer ordering.",
+    "tags": "docker,containers,security,dockerfile",
+    "triggers": "multi-stage build; run as non-root; slim base image; image digest pinning",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "github-actions-caching@commons",
+    "name": "github-actions-caching",
+    "source_id": "commons",
+    "description": "Speed up GitHub Actions workflows with dependency caching, matrix builds and concurrency groups to cancel superseded runs.",
+    "tags": "github-actions,ci,caching",
+    "triggers": "actions cache; matrix strategy; concurrency group; slow workflow",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "postgres-index-tuning@northwind",
+    "name": "postgres-index-tuning",
+    "source_id": "northwind",
+    "description": "Tune PostgreSQL indexes: read EXPLAIN ANALYZE plans, choose btree versus GIN, build partial indexes and drop unused ones.",
+    "tags": "postgresql,indexes,performance,sql",
+    "triggers": "explain analyze; slow query; partial index; gin index; unused indexes",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "postgres-index-tuning@commons",
+    "name": "postgres-index-tuning",
+    "source_id": "commons",
+    "description": "Beginner guide to PostgreSQL indexing: when a btree index helps and how to confirm the planner actually uses it.",
+    "tags": "postgresql,indexes,beginner",
+    "triggers": "first index; sequential scan; planner choice",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "sql-migration-safety@forge",
+    "name": "sql-migration-safety",
+    "source_id": "forge",
+    "description": "Plan zero-downtime database schema migrations: expand then contract, backfill in batches, verify before dropping columns. Targets MySQL online DDL and gh-ost style tooling.",
+    "tags": "database,migrations,mysql,zero-downtime",
+    "triggers": "online ddl; backfill batches; expand and contract; drop column safely",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "sql-migration-safety@harborline",
+    "name": "sql-migration-safety",
+    "source_id": "harborline",
+    "description": "Plan zero-downtime database schema migrations: expand then contract, backfill in batches, verify before dropping columns. Targets PostgreSQL column defaults and concurrent index builds.",
+    "tags": "database,migrations,postgresql,zero-downtime",
+    "triggers": "concurrent index build; not null constraint; backfill batches; lock timeout",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "redis-cache-invalidation@northwind",
+    "name": "redis-cache-invalidation",
+    "source_id": "northwind",
+    "description": "Keep Redis caches consistent with TTL strategies, cache-aside versus write-through, stampede protection and versioned keys.",
+    "tags": "redis,caching,invalidation",
+    "triggers": "stale cache; ttl choice; cache stampede; key versioning",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "jwt-session-hardening@harborline",
+    "name": "jwt-session-hardening",
+    "source_id": "harborline",
+    "description": "Harden token and cookie sessions with short-lived access tokens, refresh rotation, SameSite cookies and revocation lists.",
+    "tags": "security,jwt,sessions,authentication",
+    "triggers": "refresh token rotation; session expiry; cookie flags; token revocation",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "secrets-scanning-precommit@forge",
+    "name": "secrets-scanning-precommit",
+    "source_id": "forge",
+    "description": "Prevent credential leaks with pre-commit secret scanning, entropy rules, allowlists and a rotation runbook for exposed keys.",
+    "tags": "security,secrets,git,precommit",
+    "triggers": "leaked api key; pre-commit hook; entropy scanner; key rotation",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "structured-logging-python@commons",
+    "name": "structured-logging-python",
+    "source_id": "commons",
+    "description": "Emit JSON structured logs from Python with the logging module, correlation identifiers and redaction of sensitive fields.",
+    "tags": "python,logging,observability",
+    "triggers": "json logs; correlation id; log redaction; logging dictConfig",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "opentelemetry-tracing@northwind",
+    "name": "opentelemetry-tracing",
+    "source_id": "northwind",
+    "description": "Instrument services with OpenTelemetry traces: spans, context propagation, sampling and exporter configuration.",
+    "tags": "observability,opentelemetry,tracing",
+    "triggers": "span attributes; trace context propagation; sampling rate; otlp exporter",
+    "source_url": null,
+    "quality_score": 65
+  },
+  {
+    "full_name": "git-rebase-recovery@commons",
+    "name": "git-rebase-recovery",
+    "source_id": "commons",
+    "description": "Recover from bad rebases and lost commits using reflog, ORIG_HEAD, cherry-pick and safe abort strategies.",
+    "tags": "git,rebase,recovery",
+    "triggers": "reflog; abort rebase; lost commits; cherry-pick",
+    "source_url": null,
+    "quality_score": 65
+  }
+]

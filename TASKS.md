@@ -84,6 +84,23 @@
 - [x] Skill versioning + rollback — skill_versions table, `versions` + `rollback` CLI commands
 - [ ] Shareable URL/snippet export
 - [x] Ratatui TUI dashboard — `skill-stash tui` command, collection browser
+### Agent UI Patterns for TUI/GUI (from affectui deep read, 2026-12-30)
+
+Reference: the owner's private notes on agent UI components (not in this repo).
+
+Priority widgets for the TUI (Ratatui), in build order:
+
+1. **Skill Card** (Tool Call Display pattern) — collapsible card showing name, source, quality, tags. One-line collapsed, full content expanded. Keyboard: Enter=expand, Esc=collapse, c=copy.
+2. **Collection Stats** (Change Summary pattern) — table with arrows: total skills ▲, avg quality —, DB size ▲. Colored by tone (green/red/gray). Show changes since last session.
+3. **Search Results** (Tool Call Group pattern) — folded header "Found 5 skills · 12ms", expand to see skill cards. BM25 score shown per result.
+4. **Status Bar** (Thinking Loader pattern) — bottom bar with braille spinner + phase text. "Searching..." → "Loading..." → "3 results". Elapsed time on completion.
+5. **Activate Confirm** (Decision Inbox pattern) — binary prompt: "Activate X in this project?" [Install] [Skip]. Shows what will be merged (MCP servers, settings, hooks).
+
+Patterns NOT needed for TUI v1 (defer to CPUI GUI):
+- Smart Recommendation (signal dots) — overkill for terminal
+- Notification Stack (stacked cards) — terminal doesn't stack
+- Progress Tracker (checklist + bar) — `skill-stash` operations are instant
+
 - [ ] CPUI native GUI (Phase 2, after TUI) — CPU-only Rust GUI, no GPU needed, runs on Atlas ARM64. 120+ widgets, accessibility, immediate-mode like Ratatui. DEEIX-AI/cpui (2.3K stars, Apache-2.0). Reference: Winc editor (4.2K stars) proves it handles complex UI. Replaces GPUI in the roadmap — GPUI dropped (needs GPU, won't run on Atlas).
 - [x] Auto-generate SKILL.md on `skill-stash add name@source` — creates template with frontmatter when no file exists
 - [ ] Starter pack: desktop app skills — curate Blender/GIMP/etc CLI wrappers as SS skills for users who automate desktop apps
